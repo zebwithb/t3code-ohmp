@@ -12,6 +12,14 @@ Product merges retain the fork's workflow definitions; new upstream application 
 
 A merge conflict, wrong publisher, changed baseline digest, failed updater or failed child check leaves the last published feed alone. Re-run **Actions → Windows OHMP nightly** after resolving the cause. The release includes the source commit and a link to the exact proof run.
 
+## First install and everyday updates
+
+1. Open [fork releases](https://github.com/zebwithb/t3code-ohmp/releases), not GitHub's “Latest” shortcut. This is a prerelease-only channel. If there is no published release, there is nothing to install. Do not use an unsigned build or a CI artifact instead.
+2. On the newest **T3 Code OHMP** release, follow the signed Update proof link and select `T3-Code-OHMP-<version>-x64.exe` under **Assets**. Do not run it on a PC that has not approved this publisher. A Windows trust warning is a stop condition, not a prompt to bypass.
+3. Once approved and installed, launch **T3 Code OHMP**. Use its normal **Update** button for subsequent releases. The official **T3 Code** application continues to use its own feed.
+
+The fork starts with a separate `%USERPROFILE%\.t3-ohmp` profile. Updates preserve history **within that profile**. The initial installation does not import existing `%USERPROFILE%\.t3` history. Do not point two running applications at the same home. This Windows installer does not update an Ubuntu service or enroll another PC.
+
 **Trust scope:** the private fleet certificate is trusted only inside disposable Windows CI. Do not install a root on a workstation as part of this workflow. The official T3 desktop uses a different publisher and feed. It is never overwritten. Enabling the fork on a real PC requires a separate publisher decision and a one-time fork installation; only subsequent upgrades use its normal Update button.
 
 The provider build script pins the [OHMP source](https://github.com/can1357/oh-my-pi/tree/b55cd1bb664d8ab46ddc77f2a34eb47555dbf1ac), native addon and Bun distribution. Its patch series is under `provider/`. [Bun source and relinking instructions](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md) and the bundled native notices are also included under `resources/ohmp/notices` in the installer.
