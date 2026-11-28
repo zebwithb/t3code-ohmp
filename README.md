@@ -12,6 +12,8 @@ Product merges retain the fork's workflow definitions; new upstream application 
 
 For the first release, `bootstrap.json` pins the installer A source. If A needs a product repair, that pin must be a single commit on the original base, with no workflow or upstream-marker edits. The controller merges the same fix into B, fast-forwards only its previously computed sync head, and reconstructs that exact merge before promotion. Later updates use the proven product history normally.
 
+The planner checks an existing PR against its live Git ref before pushing a fast-forward; GitHub's PR metadata can lag the push. At promotion, both the PR and the live ref must match the exact tested commit. Approval requests for inherited CI, mobile, web or relay workflows do not satisfy or block the fork's signed Windows check. No preview deployment is needed.
+
 The Windows package omits pre-generated V8 bytecode, matching the upstream Windows release. Its unsigned build still runs the native-load and extracted-server checks. The signer rejects a final payload over 80 loose files, including OHMP and its license notices.
 
 A merge conflict, wrong publisher, changed baseline digest, failed updater or failed child check leaves the last published feed alone. Re-run **Actions → Windows OHMP nightly** after resolving the cause. The release includes the source commit and a link to the exact proof run.

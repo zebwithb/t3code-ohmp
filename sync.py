@@ -78,14 +78,19 @@ def bootstrap_repair(repo,base,prior):
     return repair
 
 
-def publish_candidate_ref(repo,branch,merged,head):
-    ref='refs/heads/'+branch
-    remote=git(repo,'ls-remote','--refs','fork',ref)
-    if remote:
-        tip=remote.split()[0]
-        if tip==head: return
-        if tip!=merged: raise ValueError('Existing sync branch changed; refusing to replace it')
-    git(repo,'push','fork',head+':'+ref)
+def fork_tip(repo,branch):
+    remote=git(repo,'ls-remote','--refs','fork','refs/heads/'+branch)
+    return sha(remote.split()[0]) if remote else None
+
+
+def publish_candidate_ref(repo,branch,merged,head,pr=None):
+    tip=fork_tip(repo,branch)
+    if pr is not None:
+        if tip is None: raise ValueError('Existing PR head ref disappeared')
+        check_pr(pr,tip,branch)
+    if tip==head: return
+    if tip is not None and tip!=merged: raise ValueError('Existing sync branch changed; refusing to replace it')
+    git(repo,'push','fork',head+':refs/heads/'+branch)
 
 
 def refs(tag):
@@ -104,19 +109,24 @@ def inputs(repo,tag):
 
 
 def check_pr(pr,head,branch):
-    if (pr['state'],pr['draft'],pr['base']['repo']['full_name'],pr['base']['ref'],pr['head']['repo']['full_name'],pr['head']['ref'],pr['head']['sha']) != ('open',False,REPO,BRANCH,REPO,branch,head):
+    if (pr['state'],pr['draft'],pr['base']['repo']['full_name'],pr['base']['ref'],pr['head']['repo']['full_name'],pr['head']['ref']) != ('open',False,REPO,BRANCH,REPO,branch):
         raise ValueError('Sync PR changed or belongs to a different source')
+    if pr['head']['sha']!=head: raise ValueError(f"Sync PR head {pr['head']['sha']} does not match expected {head}")
 
 
 def plan(repo):
     tag=published(); base,prior,old,up=inputs(repo,tag); out=dict(changed=tag!=prior,base_sha=base,base_upstream_tag=prior,source_sha=base,upstream_tag=tag,upstream_sha=up,pr_number=None,pr_url=None)
     if not out['changed']: return out
     merged,head=candidates(repo,base,old,up,tag,bootstrap_repair(repo,base,prior)); branch=refs(tag)
-    publish_candidate_ref(repo,branch,merged,head)
     prs=api('GET',f'pulls?state=open&base={BRANCH}&head={REPO.split("/")[0]}:{branch}')
     if len(prs)>1: raise ValueError('Ambiguous source PR')
-    pr=prs[0] if prs else api('POST','pulls',{'head':branch,'base':BRANCH,'title':'Sync upstream '+tag,'body':f'Released upstream `{UP}@{up}`. The signed Windows desktop Update, retained history and native-child proof must pass before promotion.'})
-    check_pr(pr,head,branch); out.update(source_sha=head,pr_number=pr['number'],pr_url=pr['html_url']);print(pr['html_url'],flush=True)
+    # PR metadata can lag a successful push. Bind an existing PR to the live ref before advancing it.
+    pr=prs[0] if prs else None
+    publish_candidate_ref(repo,branch,merged,head,pr)
+    if pr is None:
+        pr=api('POST','pulls',{'head':branch,'base':BRANCH,'title':'Sync upstream '+tag,'body':f'Released upstream `{UP}@{up}`. The signed Windows desktop Update, retained history and native-child proof must pass before promotion.'})
+        check_pr(pr,head,branch)
+    out.update(source_sha=head,pr_number=pr['number'],pr_url=pr['html_url']);print(pr['html_url'],flush=True)
     if f:=os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(f,'a',encoding='utf8') as s: print('Source-sync PR: '+pr['html_url'],file=s)
     return out
@@ -137,7 +147,9 @@ def promote(repo,p):
         return
     _,head=candidates(repo,base,old,up,tag,bootstrap_repair(repo,base,prior))
     if head!=p['source_sha']: raise ValueError('Reconstructed product tree no longer matches tested source')
-    pr=api('GET','pulls/'+str(int(p['pr_number']))); check_pr(pr,head,refs(tag))
+    branch=refs(tag)
+    pr=api('GET','pulls/'+str(int(p['pr_number']))); check_pr(pr,head,branch)
+    if fork_tip(repo,branch)!=head: raise ValueError('Live sync ref no longer matches the proven PR head')
     # Normal fast-forward push: a racing product commit prevents promotion, never rewrites it.
     git(repo,'push','fork',head+':refs/heads/'+BRANCH)
     print('Promoted exact proven source '+head)

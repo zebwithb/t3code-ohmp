@@ -1,9 +1,11 @@
 import os
+import json
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from sync import candidates, git, MARKER, publish_candidate_ref, WORKFLOWS
+from unittest.mock import patch
+from sync import BRANCH, REPO, candidates, git, MARKER, plan, promote, publish_candidate_ref, WORKFLOWS
 
 
 class MergeTest(unittest.TestCase):
@@ -43,12 +45,38 @@ class MergeTest(unittest.TestCase):
         remote=self.root/'remote.git'; git(self.root,'init','--bare','-q',str(remote))
         git(self.root,'remote','add','fork',str(remote))
         publish_candidate_ref(self.root,branch,prev,prev)
-        publish_candidate_ref(self.root,branch,prev,head)
+        origin={'full_name':REPO}
+        pr=dict(number=1,html_url='fixture/pr/1',state='open',draft=False,base={'repo':origin,'ref':BRANCH},
+                head={'repo':origin,'ref':branch,'sha':prev})
+        prior='v0.1.14-nightly.20261128.5385'
+        with (patch('sync.published',return_value=tag), patch('sync.inputs',return_value=(base,prior,old,up)),
+              patch('sync.bootstrap_repair',return_value=repair), patch('sync.api',return_value=[pr])):
+            pr['draft']=True
+            with self.assertRaisesRegex(ValueError,'Sync PR changed'): plan(self.root)
+            self.assertEqual(git(remote,'rev-parse','refs/heads/'+branch),prev)
+            pr['draft']=False
+            # GitHub's PR index still reports the pre-push head for the whole operation.
+            planned=plan(self.root)
+        self.assertEqual((planned['source_sha'],planned['pr_number']),(head,1))
         self.assertEqual(git(remote,'rev-parse','refs/heads/'+branch),head)
         changed=self.revision(head,{'provider':'user change'}); git(self.root,'push','fork',changed+':refs/heads/'+branch)
         with self.assertRaisesRegex(ValueError,'refusing to replace'):
             publish_candidate_ref(self.root,branch,prev,head)
         self.assertEqual(git(remote,'rev-parse','refs/heads/'+branch),changed)
+        # At promotion the opposite race is unsafe: a stale PR can still report the proven head.
+        pr['head']['sha']=head
+        release=json.dumps(dict(draft=False,prerelease=True,tag_name=tag))
+        def get(method,path):
+            if method=='GET' and path=='pulls/1': return pr
+            if method=='GET' and path==f'commits/{head}/status':
+                return {'statuses':[dict(context='T3 OHMP / signed desktop update',state='success',
+                                         target_url=f'https://github.com/{REPO}/actions/runs/123')]}
+            self.fail(f'Unexpected API operation: {method} {path}')
+        with (patch.dict(os.environ,GITHUB_RUN_ID='123'), patch('sync.gh',return_value=release),
+              patch('sync.api',side_effect=get), patch('sync.inputs',return_value=(base,prior,old,up)),
+              patch('sync.bootstrap_repair',return_value=repair)):
+            with self.assertRaisesRegex(ValueError,'Live sync ref'): promote(self.root,planned)
+        self.assertEqual(git(remote,'ls-remote','--refs',str(remote),'refs/heads/'+BRANCH),'')
         for invalid in (self.revision(repair,{'x':'unreviewed'}), self.revision(base,{w:'changed workflow'})):
             with self.assertRaisesRegex(ValueError,'product-only'): candidates(self.root,base,old,up,tag,invalid)
 
