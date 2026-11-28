@@ -8,6 +8,7 @@ from collections import Counter
 import contextlib
 import ctypes
 from ctypes import wintypes
+import http.client
 import http.server
 import json
 import os
@@ -423,7 +424,8 @@ def run(args, root, fixture, model_port, report):
     if not installed or not settings_file.exists():
         instances = {} if installed else {PROVIDER: {'driver': 'acpRegistry', 'displayName': 'OHMP parity fixture', 'enabled': True,
             'config': {'source': 'local', 'commandPath': str(exe), 'commandArgs': ['acp', '--no-extensions']}}}
-        settings_file.write_text(json.dumps({'defaultRuntimeMode': 'full-access', 'storageCleanup': {'logsAfterDays': 37},
+        settings_file.write_text(json.dumps({'defaultRuntimeMode': 'full-access', 'enableAgentBrowserAccess': False,
+            'storageCleanup': {'logsAfterDays': 37},
             'providerInstances': instances}), encoding='utf-8')
     env = {k: v for k, v in os.environ.items() if k.upper() in {'PATHEXT', 'SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC'}}
     git = shutil.which('git.exe')
@@ -465,13 +467,24 @@ def run(args, root, fixture, model_port, report):
 
         def discovered():
             try:
+                # The previous desktop leaves its model cache and can leave its runtime record.
+                # The CLI uses the record to locate its server. Require this process and its live environment.
+                runtime = json.loads((t3/'userdata/server-runtime.json').read_bytes())
+                if runtime['pid'] != server.pid or runtime['origin'] != origin:
+                    return False
                 listed = json.loads(cache.read_bytes())['models']
-                return {slug(model) for model in MODELS} <= {item['slug'] for item in listed}
-            except (OSError, ValueError, KeyError):
+                if not {slug(model) for model in MODELS} <= {item['slug'] for item in listed}:
+                    return False
+                expected_id = (t3/'userdata/environment-id').read_text(encoding='utf-8').strip()
+                with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=1)) as conn:
+                    conn.request('GET', '/.well-known/t3/environment')
+                    response = conn.getresponse()
+                    return response.status == 200 and json.load(response)['environmentId'] == expected_id
+            except (OSError, http.client.HTTPException, ValueError, KeyError):
                 return False
 
         report['stage'] = 'local-provider-discovery'
-        wait_for('all four fixture model slugs', discovered, 55, server, fixture)
+        wait_for('the current server, environment and four fixture models', discovered, 55, server, fixture)
         report['stage'] = 'launch-root'
         launched = cli('thread', 'start', project, PROMPT, '--provider', PROVIDER, '--model', slug(PARENT), '--title', TITLE, '--json')
         thread_id, run_id = launched['threadId'], launched['runId']

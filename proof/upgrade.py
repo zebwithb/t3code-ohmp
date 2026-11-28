@@ -69,14 +69,18 @@ def native_run(q,app,chromium,root,evidence,reopen=None):
 
 def saved(q,root,thread):
     settings=json.loads((root/'t3/userdata/settings.json').read_text(encoding='utf-8-sig'))
-    require(settings['storageCleanup']['logsAfterDays']==37 and settings['defaultRuntimeMode']=='full-access','Unrelated user settings did not survive')
+    # T3 stores settings sparsely: full-access is its schema default and may be omitted.
+    require(settings.get('defaultRuntimeMode', 'full-access') == 'full-access', 'Effective runtime mode changed')
+    require(settings.get('enableAgentBrowserAccess') is False and settings.get('storageCleanup', {}).get('logsAfterDays') == 37,
+            'Nondefault agent browser permission or log retention did not survive')
     uri=(root/'t3/userdata/statev2.sqlite').as_uri()+'?mode=ro'
     with contextlib.closing(sqlite3.connect(uri,uri=True,timeout=5)) as db:
         kids=q.records(db,'subagents',thread); require(len(kids)==3,'Lost native child records')
         child_ids=[c['childThreadId'] for c in kids]; require(len(set(child_ids))==3 and all(c['origin']=='provider_native' for c in kids),'Not three distinct provider-native child threads')
         messages={t:q.records(db,'messages',t) for t in [thread,*child_ids]}
         require(q.PARENT_RESULT in json.dumps(messages[thread]) and any(q.CHILD_RESULT in json.dumps(messages[t]) for t in child_ids),'Missing saved parent or child reply')
-        return {'children':kids,'messages':messages,'items':{t:q.records(db,'turn_items',t) for t in child_ids},'retention':37}
+        return {'children':kids,'messages':messages,'items':{t:q.records(db,'turn_items',t) for t in child_ids},
+                'agentBrowserAccess':settings['enableAgentBrowserAccess'],'retention':settings['storageCleanup']['logsAfterDays']}
 
 
 def main_pids(app):
