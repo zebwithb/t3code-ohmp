@@ -1,0 +1,39 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+index 6a7ad0f..44c2a55 100644
+--- a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
++++ b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+@@ -904,10 +904,19 @@ function binaryToolCallContent(
+ 			type,
+ 			data: type === "image" ? (options.resolveImageData?.(data, mimeType) ?? data) : data,
+ 			mimeType,
++			...(binaryContentAudience(value)),
+ 		},
+ 	};
+ }
+ 
++function binaryContentAudience(value: unknown): { annotations?: { audience: ("user" | "assistant")[] } } {
++	if (!value || typeof value !== "object" || !("annotations" in value)) return {};
++	const annotations = value.annotations;
++	if (!annotations || typeof annotations !== "object" || !("audience" in annotations)) return {};
++	if (!Array.isArray(annotations.audience)) return {};
++	return { annotations: { audience: annotations.audience.filter(role => role === "user" || role === "assistant") } };
++}
++
+ function extractDetailsImageToolCallContent(
+ 	value: unknown,
+ 	options: AcpEventMapperOptions,
+diff --git a/packages/coding-agent/src/utils/terminal-graphics.ts b/packages/coding-agent/src/utils/terminal-graphics.ts
+index abfdd40..6bed96b 100644
+--- a/packages/coding-agent/src/utils/terminal-graphics.ts
++++ b/packages/coding-agent/src/utils/terminal-graphics.ts
+@@ -321,7 +321,9 @@ export class TerminalGraphicsDecoder {
+ 				const bytes = Buffer.from(image.data, "base64").length;
+ 				if (bytes > MAX_IMAGE_INPUT_BYTES || this.#decodedImageBytes + bytes > MAX_TOTAL_IMAGE_BYTES) continue;
+ 				this.#decodedImageBytes += bytes;
+-				this.#decodedImages.push(image);
++				// Terminal graphics explicitly request presentation as part of command output.
++				const displayedImage = { ...image, annotations: { audience: ["user", "assistant"] } };
++				this.#decodedImages.push(displayedImage);
+ 			} catch {
+ 				// Graphics in command output is untrusted. A bad frame is omitted while
+ 				// surrounding text and later valid frames remain usable.

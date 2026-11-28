@@ -1,0 +1,7 @@
+{
+  "name": "t3-ohmp-trusted-packager",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Installer tooling, isolated from source-branch dependencies",
+  "dependencies": { "electron-builder": "26.16.1" }
+}

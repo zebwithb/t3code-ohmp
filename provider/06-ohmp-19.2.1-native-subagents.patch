@@ -1,0 +1,1047 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
+--- a/packages/coding-agent/src/modes/acp/acp-agent.ts
++++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
+@@ -108,6 +108,13 @@
+ 	mapAgentSessionEventToAcpSessionUpdates,
+ 	normalizeReplayToolArguments,
+ } from "./acp-event-mapper";
++import {
++	AcpNativeSubagents,
++	NATIVE_SUBAGENTS_CANCEL,
++	NATIVE_SUBAGENTS_CAPABILITY,
++	NATIVE_SUBAGENTS_UPDATE,
++	supportsNativeSubagents,
++} from "./acp-native-subagents";
+ import { ACP_TERMINAL_AUTH_FLAG } from "./terminal-auth";
+ import { cfgDisabledExtensions, cfgExtensions } from "../../extensibility/settings";
+ import { cfgMcpStartupTimeoutMs } from "../../mcp/settings";
+@@ -413,6 +420,8 @@
+ 	lifetimeUnsubscribe: (() => void) | undefined;
+ 	commandMetadataUnsubscribe: (() => void) | undefined;
+ 	lifetimeUpdatesReady: boolean;
++	nativeSubagents?: AcpNativeSubagents;
++	sessionChangeUnsubscribe?: () => void;
+ 	pendingCompactionNotifications: AcpCompactionNotification[] | undefined;
+ 	closedError: RequestError | undefined;
+ 	promptEventHandlers: Set<Promise<void>>;
+@@ -1035,6 +1044,7 @@
+ 	#disposePromise: Promise<void> | undefined;
+ 	#cleanupRegistered = false;
+ 	#clientCapabilities: ClientCapabilities | undefined;
++	#nativeSubagentsEnabled = false;
+ 	#cancelCleanupTimeoutMs = ACP_CANCEL_CLEANUP_TIMEOUT_MS;
+ 	#blobs = new BlobStore(getBlobsDir());
+ 	/** ACP has no Agent Hub, so tree costs read each subagent's live session directly. */
+@@ -1055,6 +1065,15 @@
+ 	async initialize(params: InitializeRequest): Promise<InitializeResponse> {
+ 		this.#registerConnectionCleanup();
+ 		this.#clientCapabilities = params.clientCapabilities;
++		this.#nativeSubagentsEnabled = supportsNativeSubagents(
++			params.clientCapabilities?._meta?.[NATIVE_SUBAGENTS_CAPABILITY],
++		);
++		if (!this.#nativeSubagentsEnabled) {
++			for (const record of this.#sessions.values()) {
++				record.nativeSubagents?.dispose();
++				record.nativeSubagents = undefined;
++			}
++		}
+ 		const authMethods: AuthMethod[] = [
+ 			{
+ 				id: "agent",
+@@ -1080,6 +1099,7 @@
+ 			},
+ 			authMethods,
+ 			agentCapabilities: {
++				...(this.#nativeSubagentsEnabled ? { _meta: { [NATIVE_SUBAGENTS_CAPABILITY]: { version: 1 } } } : {}),
+ 				loadSession: true,
+ 				mcpCapabilities: {
+ 					http: true,
+@@ -1688,6 +1708,15 @@
+ 
+ 	async extMethod(method: string, params: { [key: string]: unknown }): Promise<{ [key: string]: unknown }> {
+ 		switch (method) {
++			case NATIVE_SUBAGENTS_CANCEL: {
++				const root = typeof params.sessionId === "string" ? this.#sessions.get(params.sessionId) : undefined;
++				const accepted =
++					this.#nativeSubagentsEnabled &&
++					!this.#connection.signal.aborted &&
++					!root?.closedError &&
++					((await root?.nativeSubagents?.cancel(params.version, params.childSessionId)) ?? false);
++				return { accepted };
++			}
+ 			case SPEECH_MODELS_LIST_METHOD:
+ 				return buildAcpSpeechModelsCatalog();
+ 			case "_omp/sessions/listAll": {
+@@ -1992,7 +2021,10 @@
+ 	): Promise<ManagedSessionRecord> {
+ 		const record = this.#createManagedSessionRecord(session, setToolUIContext, protocolSessionId);
+ 		// Registered before extensions start: a `session_start` handler can already replace the durable session.
+-		session.registerSessionChangeCallback(() => this.#rememberHandleSession(record));
++		record.sessionChangeUnsubscribe = session.registerSessionChangeCallback(() => {
++			record.nativeSubagents?.reset();
++			this.#rememberHandleSession(record);
++		});
+ 		session.setClientBridge({
+ 			...createAcpClientBridge(this.#connection, record.protocolSessionId, this.#clientCapabilities),
+ 			get deferAgentInitiatedTurns() {
+@@ -2005,6 +2037,14 @@
+ 		// reconfiguration's `refreshMCPTools` rebuild renders its instructions.
+ 		session.setMcpServerInstructionsSource(() => record.mcpManager?.getServerInstructions());
+ 		try {
++			if (this.#nativeSubagentsEnabled && session.subagentEventBus) {
++				record.nativeSubagents = new AcpNativeSubagents(
++					record.protocolSessionId,
++					session,
++					session.subagentEventBus,
++					update => this.#connection.extNotification(NATIVE_SUBAGENTS_UPDATE, update),
++				);
++			}
+ 			const unsubscribeEvents = session.subscribe(event => {
+ 				this.#handleLifetimeEvent(record, event);
+ 			});
+@@ -2095,6 +2135,7 @@
+ 	#activateLifetimeUpdates(record: ManagedSessionRecord): void {
+ 		if (record.lifetimeUpdatesReady) return;
+ 		record.lifetimeUpdatesReady = true;
++		record.nativeSubagents?.activate();
+ 		const pending = record.pendingCompactionNotifications;
+ 		record.pendingCompactionNotifications = undefined;
+ 		for (const notification of pending ?? []) this.#deliverCompactionNotification(record, notification);
+@@ -3610,6 +3651,7 @@
+ 	async #closeManagedSession(sessionId: string, record: ManagedSessionRecord): Promise<void> {
+ 		record.closedError ??= RequestError.resourceNotFound(sessionId);
+ 		this.#sessions.delete(sessionId);
++		record.nativeSubagents?.dispose();
+ 		await this.#cancelPromptForClose(record);
+ 		await this.#disposeSessionRecord(record);
+ 	}
+@@ -3628,6 +3670,8 @@
+ 	}
+ 
+ 	async #disposeSessionRecord(record: ManagedSessionRecord, reason?: postmortem.Reason): Promise<void> {
++		record.nativeSubagents?.dispose();
++		record.sessionChangeUnsubscribe?.();
+ 		record.lifetimeUnsubscribe?.();
+ 		record.commandMetadataUnsubscribe?.();
+ 		record.pendingCompactionNotifications = undefined;
+@@ -3668,6 +3712,7 @@
+ 				records.map(async ([sessionId, record]) => {
+ 					try {
+ 						record.closedError ??= RequestError.resourceNotFound(sessionId);
++						record.nativeSubagents?.dispose();
+ 						await this.#cancelPromptForClose(record);
+ 						await this.#disposeSessionRecord(record, reason);
+ 					} catch (error) {
+diff --git a/packages/coding-agent/src/modes/acp/acp-native-subagents.ts b/packages/coding-agent/src/modes/acp/acp-native-subagents.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/coding-agent/src/modes/acp/acp-native-subagents.ts
+@@ -0,0 +1,122 @@
++import { randomUUID } from "node:crypto";
++import { logger } from "@oh-my-pi/pi-utils";
++import type { AgentSession } from "../../session/agent-session";
++import {
++	bindPublicSubagentScope,
++	PUBLIC_SUBAGENT_RUN_CHANNEL,
++	type PublicSubagentRunEvent,
++} from "../../task/public-subagent";
++import type { EventBus } from "../../utils/event-bus";
++
++export const NATIVE_SUBAGENTS_CAPABILITY = "omp.nativeSubagents";
++export const NATIVE_SUBAGENTS_UPDATE = "_omp/subagent/update";
++export const NATIVE_SUBAGENTS_CANCEL = "_omp/subagent/cancel";
++const VERSION = 1;
++const CHILD_ID = /^omp:child:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
++
++export function supportsNativeSubagents(value: unknown): boolean {
++	return typeof value === "object" && value !== null && Reflect.get(value, "version") === VERSION;
++}
++
++type WithoutInternalFields<T> = T extends PublicSubagentRunEvent ? Omit<T, "id" | "parentId" | "cancel"> : never;
++type SubagentUpdate = {
++	version: typeof VERSION;
++	sessionId: string;
++	parentSessionId: string;
++	childSessionId: string;
++} & WithoutInternalFields<PublicSubagentRunEvent>;
++
++type LiveChild = {
++	parentSessionId: string;
++	cancel: Extract<PublicSubagentRunEvent, { kind: "started" }>["cancel"];
++	cancelRequested: boolean;
++};
++
++/** One negotiated ACP root. Neither the wire id nor the cancellation handle comes from a tool call. */
++export class AcpNativeSubagents {
++	readonly #live = new Map<string, LiveChild>();
++	readonly #unsubscribe: () => void;
++	#scope = randomUUID();
++	#releaseScope: () => void;
++	#pending: SubagentUpdate[] | undefined = [];
++	#delivery = Promise.resolve();
++	#disposed = false;
++
++	constructor(
++		readonly sessionId: string,
++		readonly session: AgentSession,
++		bus: EventBus,
++		readonly notify: (update: SubagentUpdate) => Promise<void>,
++	) {
++		this.#releaseScope = bindPublicSubagentScope(session, this.#scope);
++		this.#unsubscribe = bus.on(PUBLIC_SUBAGENT_RUN_CHANNEL, data => this.#receive(data as PublicSubagentRunEvent));
++	}
++
++	activate(): void {
++		const pending = this.#pending;
++		this.#pending = undefined;
++		for (const update of pending ?? []) this.#send(update);
++	}
++
++	reset(): void {
++		if (this.#disposed) return;
++		this.#releaseScope();
++		this.#live.clear();
++		if (this.#pending) this.#pending.length = 0;
++		this.#scope = randomUUID();
++		this.#releaseScope = bindPublicSubagentScope(this.session, this.#scope);
++	}
++
++	dispose(): void {
++		if (this.#disposed) return;
++		this.#disposed = true;
++		this.#unsubscribe();
++		this.#releaseScope();
++		this.#live.clear();
++		this.#pending = undefined;
++	}
++
++	async cancel(version: unknown, childSessionId: unknown): Promise<boolean> {
++		if (version !== VERSION || typeof childSessionId !== "string") return false;
++		const child = this.#live.get(childSessionId);
++		if (!child || child.cancelRequested) return false;
++		child.cancelRequested = true;
++		try {
++			if ((await child.cancel()) === true) return true;
++		} catch {
++			// The exact owning worker may have exited before it received Stop.
++		}
++		child.cancelRequested = false;
++		return false;
++	}
++	#receive(frame: PublicSubagentRunEvent): void {
++		if (this.#disposed || !frame || typeof frame.id !== "string" || !CHILD_ID.test(frame.id)) return;
++		const { id: childSessionId, kind } = frame;
++		const base = { version: VERSION, sessionId: this.sessionId, childSessionId } as const;
++		const child = this.#live.get(childSessionId);
++		if (kind === "started") {
++			if (child) return;
++			const parentSessionId = frame.parentId === this.#scope ? this.sessionId : frame.parentId;
++			if (frame.parentId !== this.#scope && !this.#live.has(parentSessionId)) return;
++			this.#live.set(childSessionId, { parentSessionId, cancel: frame.cancel, cancelRequested: false });
++			this.#send({ ...base, parentSessionId, kind, title: frame.title, model: frame.model });
++		} else if (child && kind === "activity") {
++			const { itemId, label, status } = frame;
++			this.#send({ ...base, parentSessionId: child.parentSessionId, kind, itemId, label, status });
++		} else if (child && kind === "finished") {
++			this.#live.delete(childSessionId);
++			this.#send({ ...base, parentSessionId: child.parentSessionId, kind, status: frame.status, result: frame.result });
++		}
++	}
++
++	#send(update: SubagentUpdate): void {
++		if (this.#pending) {
++			this.#pending.push(update);
++			return;
++		}
++		const scope = this.#scope;
++		this.#delivery = this.#delivery
++			.then(() => (this.#disposed || scope !== this.#scope ? undefined : this.notify(update)))
++			.catch(() => logger.warn("Failed to send ACP native subagent update"));
++	}
++}
+diff --git a/packages/coding-agent/src/session/agent-session.ts b/packages/coding-agent/src/session/agent-session.ts
+--- a/packages/coding-agent/src/session/agent-session.ts
++++ b/packages/coding-agent/src/session/agent-session.ts
+@@ -3560,6 +3560,11 @@
+ 		return this.#evalToolSession?.agentOutputManager;
+ 	}
+ 
++	/** Shared observability bus for this session and its subagent tree. */
++	get subagentEventBus() {
++		return this.#evalToolSession?.subagentEventBus;
++	}
++
+ 	getAgentId(): string | undefined {
+ 		return this.#agentId;
+ 	}
+diff --git a/packages/coding-agent/src/task/executor.ts b/packages/coding-agent/src/task/executor.ts
+--- a/packages/coding-agent/src/task/executor.ts
++++ b/packages/coding-agent/src/task/executor.ts
+@@ -71,7 +71,7 @@
+ import subagentSystemPromptTemplate from "../prompts/system/subagent-system-prompt.md" with { type: "text" };
+ import submitReminderTemplate from "../prompts/system/subagent-yield-reminder.md" with { type: "text" };
+ import { AgentLifecycleManager, type AgentReviver } from "../registry/agent-lifecycle";
+-import { AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
++import { type AgentRef, AgentRegistry, type AgentRegistryApi, MAIN_AGENT_ID } from "../registry/agent-registry";
+ import { ensurePersistedRoster, isCurrentSessionRosterRef } from "../registry/persisted-agents";
+ import {
+ 	type CreateAgentSessionOptions,
+@@ -129,6 +129,7 @@
+ import { attributeSubagentError } from "./error-attribution";
+ import { generateTaskLabel } from "./label";
+ import { resolveAgentPrewalkDefault } from "./prewalk";
++import { PUBLIC_SUBAGENT_RUN_CHANNEL, type PublicSubagentParent, PublicSubagentRun } from "./public-subagent";
+ import { isReadOnlyAgent } from "./read-only-policy";
+ import { formatTaskResultSummary } from "./result-summary";
+ import { subprocessToolRegistry } from "./subprocess-tool-registry";
+@@ -574,6 +575,7 @@
+ 	artifactsDir?: string;
+ 	eventBus?: EventBus;
+ 	subagentEventBus?: EventBus;
++	publicParent?: PublicSubagentParent;
+ 	contextFiles?: ContextFileEntry[];
+ 	noContextFiles?: boolean;
+ 	skills?: Skill[];
+@@ -1370,6 +1372,7 @@
+ 	onToolResult?: (result: SubagentToolResult) => void;
+ 	eventBus?: EventBus;
+ 	subagentEventBus?: EventBus;
++	getPublicRun?: () => PublicSubagentRun | undefined;
+ 	parentToolCallId?: string;
+ 	detached?: boolean;
+ 	sessionFile?: string;
+@@ -2495,6 +2498,7 @@
+ 		};
+ 		return session.subscribe(event => {
+ 			emitSubagentEvent(event);
++			args.getPublicRun?.()?.observe(session, event);
+ 			publishAdvisorState(session);
+ 			publishServingModel();
+ 			if (event.type === "auto_retry_start") {
+@@ -2670,6 +2674,31 @@
+ 			}
+ 		},
+ 	};
++}
++
++function startPublicRun(
++	options: { subagentEventBus?: EventBus; publicParent?: PublicSubagentParent },
++	session: AgentSession,
++	monitor: SubagentRunMonitor,
++	ref: AgentRef | undefined,
++): PublicSubagentRun | undefined {
++	const { subagentEventBus, publicParent } = options;
++	if (!publicParent || !subagentEventBus?.hasListeners(PUBLIC_SUBAGENT_RUN_CHANNEL)) return undefined;
++	return new PublicSubagentRun(subagentEventBus, publicParent, session, () => {
++		if (monitor.abortSignal.aborted || ref?.kind !== "sub") return false;
++		const current = AgentRegistry.global().get(ref.id);
++		if (
++			current?.generation !== ref.generation ||
++			current.status === "aborted" ||
++			current.session?.instanceKey !== session.instanceKey
++		) {
++			return false;
++		}
++		// The monitor owns this invocation's abort signal, including the
++		// executor inside a background job. Do not kill a registry name.
++		monitor.requestAbort("signal");
++		return monitor.abortSignal.aborted;
++	}, ref?.id);
+ }
+ 
+ interface DriveOutcome {
+@@ -3148,6 +3177,7 @@
+ 
+ interface FinalizeRunArgs {
+ 	monitor: SubagentRunMonitor;
++	publicRun?: PublicSubagentRun;
+ 	done: { exitCode: number; error?: string; aborted?: boolean; abortReason?: string; durationMs: number };
+ 	index: number;
+ 	id: string;
+@@ -3357,6 +3387,19 @@
+ 		index,
+ 	};
+ 	emitSubagentFrame(args.eventBus, args.subagentEventBus, TASK_SUBAGENT_LIFECYCLE_CHANNEL, settledPayload);
++	if (args.publicRun) {
++		const status = wasAborted ? "cancelled" : exitCode === 0 ? "completed" : "failed";
++		// Only explicit report prose or validated textual yield data. Raw
++		// output can include earlier turns, schema errors and abort salvage.
++		const acceptedYield = finalized.structuredOutput;
++		const text =
++			!structured
++				? monitor.lastReportTurnText()
++				: hasYield && acceptedYield?.status === "valid" && typeof acceptedYield.data === "string"
++					? acceptedYield.data
++					: undefined;
++		args.publicRun.finish(status, text);
++	}
+ 
+ 	return {
+ 		index,
+@@ -4066,6 +4109,7 @@
+ 	onProgress?: (progress: AgentProgress) => void;
+ 	eventBus?: EventBus;
+ 	subagentEventBus?: EventBus;
++	publicParent?: PublicSubagentParent;
+ 	parentToolCallId?: string;
+ 	/**
+ 	 * When set, a turn that yields or completes a successful, non-empty message
+@@ -4204,6 +4248,7 @@
+ 	const sessionFile = ref?.sessionFile ?? undefined;
+ 	const softRequestBudget = options.softRequestBudget ?? 0;
+ 	const softRequestBudgetNotice = options.softRequestBudgetNotice ?? softRequestBudget > 0;
++	let publicRun: PublicSubagentRun | undefined;
+ 
+ 	const monitor = createSubagentRunMonitor({
+ 		index,
+@@ -4216,6 +4261,7 @@
+ 		onProgress: options.onProgress,
+ 		eventBus: options.eventBus,
+ 		subagentEventBus: options.subagentEventBus,
++		getPublicRun: options.publicParent ? () => publicRun : undefined,
+ 		parentToolCallId: options.parentToolCallId,
+ 		detached: true,
+ 		sessionFile,
+@@ -4256,6 +4302,7 @@
+ 	const releaseIrcWakes = session.holdIrcWakes();
+ 	const parentId = AgentRegistry.global().get(id)?.parentId;
+ 	try {
++		publicRun = startPublicRun(options, session, monitor, ref);
+ 		try {
+ 			outcome = await driveSessionToResult(session, monitor, message, {
+ 				structured,
+@@ -4282,6 +4329,7 @@
+ 				AgentRegistry.global().markResultAccepted(id, session, monitor.yieldAcceptedAt());
+ 			}
+ 		} finally {
++			publicRun?.stop();
+ 			try {
+ 				await untilAborted(AbortSignal.timeout(5000), () => monitor.waitForActiveSessionAbort());
+ 			} catch {
+@@ -4295,6 +4343,7 @@
+ 
+ 		return await finalizeRunResult({
+ 			monitor,
++			publicRun,
+ 			done: { ...outcome, abortReason: outcome.abortReasonText, durationMs: Date.now() - startTime },
+ 			index,
+ 			id,
+@@ -4316,6 +4365,7 @@
+ 			startTime,
+ 		});
+ 	} finally {
++		publicRun?.finish(monitor.abortSignal.aborted && monitor.isAbortedRun() ? "cancelled" : "failed");
+ 		releaseIrcWakes();
+ 	}
+ }
+@@ -4860,6 +4910,7 @@
+ 	const skipPythonPreflight = Array.isArray(toolNames) && !toolNames.includes("eval");
+ 
+ 	const completionProbe = isCompletionProbeEnabled(settings, parentDepth);
++	let publicRun: PublicSubagentRun | undefined;
+ 	const monitor = createSubagentRunMonitor({
+ 		index,
+ 		id,
+@@ -4880,6 +4931,7 @@
+ 		onToolResult: options.onToolResult,
+ 		eventBus: options.eventBus,
+ 		subagentEventBus: options.subagentEventBus,
++		getPublicRun: options.publicParent ? () => publicRun : undefined,
+ 		parentToolCallId: options.parentToolCallId,
+ 		detached: options.detached,
+ 		sessionFile: subtaskSessionFile,
+@@ -5487,6 +5539,7 @@
+ 				index,
+ 			};
+ 			emitSubagentFrame(options.eventBus, options.subagentEventBus, TASK_SUBAGENT_LIFECYCLE_CHANNEL, startedPayload);
++			publicRun = startPublicRun(options, session, monitor, runRef);
+ 
+ 			const subagentToolNames = session.getEnabledToolNames();
+ 			const filteredSubagentTools = subagentToolNames.filter(name => !isParentOwnedTool(name));
+@@ -5619,6 +5672,7 @@
+ 				error = err instanceof Error ? err.stack || err.message : String(err);
+ 			}
+ 		} finally {
++			publicRun?.stop();
+ 			const cleanupDeadlineAt = Date.now() + cleanupGraceMs;
+ 			const cleanupChangeStatus =
+ 				worktree === undefined
+@@ -5781,6 +5835,7 @@
+ 
+ 		const result = await finalizeRunResult({
+ 			monitor,
++			publicRun,
+ 			done,
+ 			index,
+ 			id,
+@@ -5804,6 +5859,7 @@
+ 		AgentRegistry.global().setHistory(id, { outputPath: result.outputPath });
+ 		return result;
+ 	} finally {
++		publicRun?.finish(monitor.abortSignal.aborted && monitor.isAbortedRun() ? "cancelled" : "failed");
+ 		// The result is published: messages held during the run get their own
+ 		// turns, unless the caller still has work to finish first.
+ 		if (releaseIrcWakes && options.deferIrcWakeRelease) options.deferIrcWakeRelease(releaseIrcWakes);
+diff --git a/packages/coding-agent/src/task/public-subagent.ts b/packages/coding-agent/src/task/public-subagent.ts
+new file mode 100644
+--- /dev/null
++++ b/packages/coding-agent/src/task/public-subagent.ts
+@@ -0,0 +1,169 @@
++import { randomUUID } from "node:crypto";
++import type { Model } from "@oh-my-pi/pi-ai";
++import { extractUriScheme } from "../internal-urls/parse";
++import { InternalUrlRouter } from "../internal-urls/router";
++import type { AgentSession, AgentSessionEvent } from "../session/agent-session";
++import type { EventBus } from "../utils/event-bus";
++
++export const PUBLIC_SUBAGENT_RUN_CHANNEL = "task:subagent:public-run";
++
++export interface PublicSubagentParent {
++	readonly id: string;
++	readonly kind: "task" | "eval";
++}
++
++export type PublicSubagentStatus = "completed" | "failed" | "cancelled";
++
++export type PublicSubagentRunEvent = { readonly id: string } & (
++	| {
++			readonly kind: "started";
++			readonly parentId: string;
++			readonly title: string;
++			readonly model: string | null;
++			readonly cancel: () => boolean | Promise<boolean>;
++	  }
++	| {
++			readonly kind: "activity";
++			readonly itemId: string;
++			readonly label: string;
++			readonly status: "running" | "completed" | "failed";
++	  }
++	| { readonly kind: "finished"; readonly status: PublicSubagentStatus; readonly result: string | null }
++);
++
++// A live invocation owns this scope, not the durable session, agent name,
++// or registry id. Do not inherit it into a parked/revived agent's private wakes.
++const scopes = new WeakMap<AgentSession, string>();
++
++export function bindPublicSubagentScope(session: AgentSession, id: string): () => void {
++	scopes.set(session, id);
++	return () => {
++		if (scopes.get(session) === id) scopes.delete(session);
++	};
++}
++
++export function publicSubagentParent(
++	session: AgentSession | undefined,
++	kind: PublicSubagentParent["kind"],
++): PublicSubagentParent | undefined {
++	const id = session && scopes.get(session);
++	return id === undefined ? undefined : { id, kind };
++}
++
++const PRIVATE_TOOLS = ["irc", "wait", "sleep", "yield"];
++const PRIVATE_SCHEMES = ["agent", "history", "proc", "out"];
++const PUBLIC_TOOL_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/;
++const PUBLIC_NAME = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,79}$/u;
++const MODEL_ID = /^[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-][A-Za-z0-9_.-]*)+(?::[A-Za-z0-9_.-]+)?$/;
++const RESULT_BYTES = 8 * 1024;
++const utf8 = new TextEncoder();
++// Withhold the report rather than generate replacement text. The admission
++// boundary is the executor's clean final report, never stderr or tool output.
++const NON_PUBLIC_TEXT = /[\\/\x00-\x08\x0B-\x1F\x7F]|\b[A-Za-z]:\s*[^\s]|\b[\w.-]+\.[A-Za-z]{1,12}\b|\b(?:api[-_ ]?key|access[-_ ]?token|authorization|password|secret)\s*[:=]|\b(?:sk-|gh[pousr]_|AKIA|Bearer\s+)\S+/iu;
++
++function boundedPublicResult(text: string | undefined): string | null {
++	if (!text?.trim()) return null;
++	// Numeric check counts are public prose, not filesystem paths. Retain the
++	// original text on the wire; ignore only whole numeric ratios for admission.
++	if (NON_PUBLIC_TEXT.test(text) && (!text.includes("/") || NON_PUBLIC_TEXT.test(text.replace(/\b\d+\/\d+\b/g, "")))) return null;
++	if (Buffer.byteLength(text) <= RESULT_BYTES) return text;
++	const bytes = Buffer.allocUnsafe(RESULT_BYTES);
++	const { written } = utf8.encodeInto(text, bytes);
++	return bytes.toString("utf8", 0, written);
++}
++
++function privateToolTarget(args: unknown): boolean {
++	if (!args || typeof args !== "object") return false;
++	const path = Reflect.get(args, "path");
++	if (typeof path !== "string" || !path.includes(":")) return false;
++	return path.split(";").some(target => {
++		const scheme = extractUriScheme(target.trim());
++		if (!scheme) return false;
++		return PRIVATE_SCHEMES.includes(scheme) || InternalUrlRouter.instance().spec(scheme)?.write?.scope === "coordination";
++	});
++}
++
++/** The only child frames sent off-thread for native ACP. The receiver never sees raw session events. */
++export class PublicSubagentRun {
++	readonly #id = `omp:child:${randomUUID()}`;
++	readonly #tools = new Map<string, { itemId: string; label: string }>();
++	readonly #releaseScope: () => void;
++	#nextTool = 0;
++	#stopping = false;
++	#finished = false;
++
++	constructor(
++		readonly bus: EventBus,
++		parent: PublicSubagentParent,
++		session: AgentSession,
++		cancel: () => boolean,
++		registeredName?: string,
++	) {
++		this.#releaseScope = bindPublicSubagentScope(session, this.#id);
++		const model = publicModel(session.model);
++		// A registry name is display metadata only. Do not use the assignment,
++		// a transcript path or a private coordination URI as a card title.
++		const name = registeredName?.slice(registeredName.lastIndexOf(".") + 1);
++		this.#emit({
++			id: this.#id,
++			kind: "started",
++			parentId: parent.id,
++			title: name && PUBLIC_NAME.test(name) && !NON_PUBLIC_TEXT.test(name) ? name : parent.kind === "eval" ? "Eval subagent" : "Task subagent",
++			model,
++			cancel: () => !this.#stopping && cancel(),
++		});
++	}
++
++	observe(session: AgentSession, event: AgentSessionEvent): void {
++		if (this.#stopping) return;
++		if (event.type === "tool_execution_start") {
++			const { toolCallId, toolName } = event;
++			const tool = session.getToolByName(toolName);
++			const args = "toolArgs" in event ? (event.toolArgs ?? event.args) : event.args;
++			if (
++				!tool ||
++				tool.hidden ||
++				!PUBLIC_TOOL_NAME.test(toolName) ||
++				PRIVATE_TOOLS.includes(toolName) ||
++				privateToolTarget(args) ||
++				this.#tools.has(toolCallId)
++			) {
++				return;
++			}
++			const item = { itemId: String(++this.#nextTool), label: toolName };
++			this.#tools.set(toolCallId, item);
++			this.#emit({ id: this.#id, kind: "activity", ...item, status: "running" });
++		} else if (event.type === "tool_execution_end") {
++			const item = this.#tools.get(event.toolCallId);
++			if (item) {
++				this.#tools.delete(event.toolCallId);
++				this.#emit({ id: this.#id, kind: "activity", ...item, status: event.isError ? "failed" : "completed" });
++			}
++		}
++	}
++
++	// Once the drive returns, do not stop a later turn on the same live session.
++	stop(): void {
++		if (this.#stopping) return;
++		this.#stopping = true;
++		this.#releaseScope();
++		this.#tools.clear();
++	}
++
++	finish(status: PublicSubagentStatus, text?: string): void {
++		if (this.#finished) return;
++		this.stop();
++		this.#finished = true;
++		this.#emit({ id: this.#id, kind: "finished", status, result: status === "completed" ? boundedPublicResult(text) : null });
++	}
++
++	#emit(event: PublicSubagentRunEvent): void {
++		this.bus.emit(PUBLIC_SUBAGENT_RUN_CHANNEL, event);
++	}
++}
++
++function publicModel(model: Model | undefined): string | null {
++	if (!model) return null;
++	const selector = `${model.provider}/${model.id}`;
++	return selector.length <= 256 && MODEL_ID.test(selector) && !selector.includes("..") ? selector : null;
++}
+diff --git a/packages/coding-agent/src/task/structured-subagent.ts b/packages/coding-agent/src/task/structured-subagent.ts
+--- a/packages/coding-agent/src/task/structured-subagent.ts
++++ b/packages/coding-agent/src/task/structured-subagent.ts
+@@ -46,6 +46,7 @@
+ import { type DiscoveryResult, discoverAgents, getAgent } from "./discovery";
+ import { renderStepPrompts } from "./steps";
+ import { type ExecutorOptions, runSubprocess, type SubagentToolResult, usesYield } from "./executor";
++import { type PublicSubagentParent, publicSubagentParent } from "./public-subagent";
+ import {
+ 	applyEligibleNestedPatches,
+ 	type IsolationContext,
+@@ -734,6 +735,7 @@
+ 	policy: EffectiveSubagentPolicy,
+ 	lease: ArtifactLease,
+ 	id: string,
++	publicParent: PublicSubagentParent | undefined,
+ ): ExecutorOptions {
+ 	const { session } = request;
+ 	const { skills, autoloadSkills } = resolveAutoloadSkills(session, policy.agent);
+@@ -793,6 +795,7 @@
+ 		signal: request.signal,
+ 		eventBus: session.eventBus,
+ 		subagentEventBus: session.subagentEventBus,
++		publicParent,
+ 		onProgress: request.onProgress,
+ 		onToolResult: request.onToolResult,
+ 		authStorage: session.authStorage,
+@@ -984,6 +987,7 @@
+  * lease or child dispatch; callers keep responsibility for their result text.
+  */
+ export async function runStructuredSubagent(request: StructuredSubagentRequest): Promise<StructuredSubagentResult> {
++	const publicParent = publicSubagentParent(request.session.getAgentSession?.(), request.invocationKind);
+ 	const policy = await applySpawnHook(request, await resolveEffectiveSubagentPolicy(request));
+ 	const lease = await leaseArtifacts(request.session, request.invocationKind);
+ 	let changesApplied: boolean | null = null;
+@@ -1007,7 +1011,7 @@
+ 			label: request.identity?.label ?? (request.invocationKind === "eval" ? "EvalAgent" : undefined),
+ 		});
+ 		await refreshSkillsForAutoload(request.session, policy.agent);
+-		const baseOptions = buildExecutorOptions(request, policy, lease, id);
++		const baseOptions = buildExecutorOptions(request, policy, lease, id, publicParent);
+ 		baseOptions.onCleanupDeferred = completion => {
+ 			deferredCleanup = completion;
+ 		};
+diff --git a/packages/coding-agent/src/task/workpool.ts b/packages/coding-agent/src/task/workpool.ts
+--- a/packages/coding-agent/src/task/workpool.ts
++++ b/packages/coding-agent/src/task/workpool.ts
+@@ -10,6 +10,7 @@
+ import { ToolError } from "../tools/tool-errors";
+ import { isCompletionProbeEnabled } from "./completion-probe";
+ import { runSubagentFollowUpTurn, softRequestBudgetFor } from "./executor";
++import { publicSubagentParent } from "./public-subagent";
+ import {
+ 	type EffectiveSubagentPolicy,
+ 	reserveStructuredSubagentId,
+@@ -415,6 +416,7 @@
+ 							onProgress,
+ 							eventBus: this.session.eventBus,
+ 							subagentEventBus: this.session.subagentEventBus,
++							publicParent: publicSubagentParent(this.session.getAgentSession?.(), "eval"),
+ 							artifactsDir: this.session.getSessionFile()?.slice(0, -6),
+ 							maxRuntimeMs: cfgTaskMaxRuntimeMs.get(this.session.settings),
+ 							completionProbe: isCompletionProbeEnabled(this.session.settings, this.session.taskDepth ?? 0),
+diff --git a/packages/coding-agent/src/thread/services/runtime.ts b/packages/coding-agent/src/thread/services/runtime.ts
+--- a/packages/coding-agent/src/thread/services/runtime.ts
++++ b/packages/coding-agent/src/thread/services/runtime.ts
+@@ -33,6 +33,7 @@
+ import { CostCapError, CostGate } from "../../session/cost-gate";
+ import { ArtifactManager } from "../../session/artifacts";
+ import { AgentStorage } from "../../session/agent-storage";
++import { PUBLIC_SUBAGENT_RUN_CHANNEL, type PublicSubagentRunEvent } from "../../task/public-subagent";
+ import { EventBus } from "../../utils/event-bus";
+ import { registerRpcError, type RpcServe } from "../rpc";
+ import type { ThreadService, WorkerPeer } from "../services";
+@@ -83,8 +84,42 @@
+ }
+ 
+ function serveEventBus(peer: WorkerPeer): RpcServe<EventBus, EventBusProtocol> {
++	// The worker owns these executions, including nested spawns which did
++	// not enter through main's runSubprocess RPC. Settle only runs it started.
++	const publicRuns = new Map<string, () => void>();
++	const trackPublicRun = (bus: EventBus, frame: PublicSubagentRunEvent): void => {
++		if (frame.kind === "finished") {
++			publicRuns.get(frame.id)?.();
++		} else if (frame.kind === "started" && bus.hasListeners(PUBLIC_SUBAGENT_RUN_CHANNEL)) {
++			const { id } = frame;
++			if (publicRuns.has(id)) return;
++			let live = true;
++			const release = cleanups.track(peer.threadId, () => {
++				publicRuns.delete(id);
++				unwatch();
++				if (live) {
++					bus.emit(PUBLIC_SUBAGENT_RUN_CHANNEL, {
++						id,
++						kind: "finished",
++						status: "failed",
++						result: null,
++					} satisfies PublicSubagentRunEvent);
++				}
++			});
++			const unwatch = bus.watchListeners(PUBLIC_SUBAGENT_RUN_CHANNEL, present => {
++				if (!present) publicRuns.get(id)?.();
++			});
++			publicRuns.set(id, () => {
++				live = false;
++				release();
++			});
++		}
++	};
+ 	return {
+-		emit: (bus, channel, data) => bus.emit(channel, data),
++		emit: (bus, channel, data) => {
++			if (channel === PUBLIC_SUBAGENT_RUN_CHANNEL) trackPublicRun(bus, data as PublicSubagentRunEvent);
++			bus.emit(channel, data);
++		},
+ 		on: (bus, channel, handler) =>
+ 			cleanups.track(
+ 				peer.threadId,
+diff --git a/packages/coding-agent/test/acp-initialize-conformance.test.ts b/packages/coding-agent/test/acp-initialize-conformance.test.ts
+--- a/packages/coding-agent/test/acp-initialize-conformance.test.ts
++++ b/packages/coding-agent/test/acp-initialize-conformance.test.ts
+@@ -179,6 +179,26 @@
+ }
+ 
+ describe("ACP initialize conformance", () => {
++	it("negotiates native subagents only with capability version 1", async () => {
++		const agent = await createAgent();
++		for (const version of [undefined, 2, "1", 1]) {
++			const request = buildInitializeRequest({
++				clientCapabilities: version === undefined ? {} : { _meta: { "omp.nativeSubagents": { version } } },
++			});
++			const response = await agent.initialize(request);
++			if (version === 1) {
++				expect(response.agentCapabilities?._meta).toEqual({ "omp.nativeSubagents": { version: 1 } });
++			} else {
++				expect(response.agentCapabilities?._meta).toBeUndefined();
++			}
++		}
++		expect(await agent.extMethod("_omp/subagent/cancel", {
++			version: 1,
++			sessionId: "not-a-root",
++			childSessionId: "not-a-child",
++		})).toEqual({ accepted: false });
++	});
++
+ 	it("only advertises the agent-managed auth method when the client lacks terminal capability", async () => {
+ 		const agent = await createAgent();
+ 		const response = await agent.initialize(buildInitializeRequest());
+diff --git a/packages/coding-agent/test/task/executor-exact-model.test.ts b/packages/coding-agent/test/task/executor-exact-model.test.ts
+--- a/packages/coding-agent/test/task/executor-exact-model.test.ts
++++ b/packages/coding-agent/test/task/executor-exact-model.test.ts
+@@ -16,6 +16,12 @@
+ import * as discovery from "@oh-my-pi/pi-coding-agent/task/discovery";
+ import { runStructuredSubagent } from "@oh-my-pi/pi-coding-agent/task/structured-subagent";
+ import type { ToolSession } from "@oh-my-pi/pi-coding-agent/tools";
++import { AcpNativeSubagents } from "../../src/modes/acp/acp-native-subagents";
++import type { AgentSession, AgentSessionEvent } from "../../src/session/agent-session";
++import { publicSubagentParent, PublicSubagentRun } from "../../src/task/public-subagent";
++import { EventBus } from "../../src/utils/event-bus";
++
++type NativeUpdate = Parameters<ConstructorParameters<typeof AcpNativeSubagents>[3]>[0];
+ 
+ const perCallSettings = (model: Model, extra: Record<string, unknown> = {}) =>
+ 	Settings.isolated({
+@@ -36,6 +42,8 @@
+ 	perCallModel: string;
+ 	settings?: Settings;
+ 	assignment?: string;
++	invocationKind?: "task" | "eval";
++	onNativeUpdate?: (update: NativeUpdate, native: AcpNativeSubagents) => void | Promise<void>;
+ 	setup?: (modelRegistry: ModelRegistry) => void;
+ }) {
+ 	const { model } = options;
+@@ -44,7 +52,16 @@
+ 	const agentId = `ExactModel${run}`;
+ 	const cwd = await fs.mkdtemp(path.join(os.tmpdir(), "omp-executor-exact-model-"));
+ 	const authStorage = await AuthStorage.create(":memory:");
++	const rootSession = {} as AgentSession;
++	const subagentEventBus = new EventBus();
++	const native: AcpNativeSubagents | undefined = options.onNativeUpdate
++		? new AcpNativeSubagents("acp-root", rootSession, subagentEventBus, async update => {
++				await options.onNativeUpdate?.(update, native!);
++			})
++		: undefined;
++	native?.activate();
+ 	cleanups.push(async () => {
++		native?.dispose();
+ 		await AgentRegistry.global().get(agentId)?.session?.dispose();
+ 		AgentRegistry.global().unregister(agentId);
+ 		unregisterCustomApis(sourceId);
+@@ -72,6 +89,8 @@
+ 		authStorage,
+ 		modelRegistry,
+ 		restrictToolNames: true,
++		subagentEventBus,
++		getAgentSession: () => rootSession,
+ 		enableMCP: false,
+ 		enableLsp: false,
+ 		enableIrc: false,
+@@ -81,7 +100,7 @@
+ 	} as unknown as ToolSession;
+ 	const execution = await runStructuredSubagent({
+ 		session,
+-		invocationKind: "task",
++		invocationKind: options.invocationKind ?? "task",
+ 		assignment: options.assignment ?? "Answer the question.",
+ 		agent: "worker",
+ 		perCallModel: options.perCallModel,
+@@ -99,6 +118,180 @@
+ 	afterEach(async () => {
+ 		vi.restoreAllMocks();
+ 		for (const cleanup of cleanups.splice(0)) await cleanup();
++	});
++
++	it("publishes the accepted final report from the real executor", async () => {
++		const terminal = Promise.withResolvers<NativeUpdate>();
++		const updates: NativeUpdate[] = [];
++		const report = "The check is complete.";
++		const model = createMockModel({
++			id: "native-public-report",
++			handler: () => ({ content: [report] }),
++		});
++		const result = await runWorker({
++			model,
++			perCallModel: `mock/${model.id}`,
++			assignment: "Private task assignment.",
++			onNativeUpdate: update => {
++				updates.push(update);
++				if (update.kind === "finished") terminal.resolve(update);
++			},
++		});
++		if (result.exitCode !== 0) throw new Error(failure(result));
++		const finish = await terminal.promise;
++		const child = finish.childSessionId;
++		expect(child).toMatch(/^omp:child:[0-9a-f-]{36}$/);
++		const common = { sessionId: "acp-root", parentSessionId: "acp-root", childSessionId: child, version: 1 };
++		expect(updates).toEqual([
++			{ ...common, kind: "started", title: result.id, model: `mock/${model.id}` },
++			{ ...common, kind: "finished", status: "completed", result: report },
++		]);
++	});
++
++	it("Stop reaches the eval executor and no salvaged text is reported as a result", async () => {
++		const dispatch = Promise.withResolvers<void>();
++		const terminal = Promise.withResolvers<NativeUpdate>();
++		const model = createMockModel({
++			id: "native-stop",
++			handler: context => {
++				if (!context.tools?.some(tool => tool.name === "read")) return { content: ["Ready."] };
++				dispatch.resolve();
++				return { delayMs: 5000, content: ["Must not appear."] };
++			},
++		});
++		const accepted: boolean[] = [];
++		const result = await runWorker({
++			model,
++			perCallModel: `mock/${model.id}`,
++			invocationKind: "eval",
++			onNativeUpdate: async (update, native) => {
++				if (update.kind === "started") {
++					await dispatch.promise;
++					accepted.push(await native.cancel(1, "acp-root"));
++					accepted.push(await native.cancel(1, update.childSessionId));
++					accepted.push(await native.cancel(1, update.childSessionId));
++				}
++				if (update.kind === "finished") {
++					accepted.push(await native.cancel(1, update.childSessionId));
++					terminal.resolve(update);
++				}
++			},
++		});
++		expect(result.aborted).toBe(true);
++		expect((await terminal.promise)).toMatchObject({ kind: "finished", status: "cancelled", result: null });
++		expect(accepted).toEqual([false, true, false, false]);
++	});
++
++	it("routes nested children to their parent and rejects old or foreign run handles", async () => {
++		const root = {} as AgentSession;
++		const otherRoot = {} as AgentSession;
++		const parent = { model: { provider: "mock", id: "C:/private/model" } } as unknown as AgentSession;
++		const nested = { getToolByName: () => ({ hidden: false }) } as unknown as AgentSession;
++		const bus = new EventBus();
++		const updates: NativeUpdate[] = [];
++		const otherUpdates: NativeUpdate[] = [];
++		const nestedFinished = Promise.withResolvers<NativeUpdate>();
++		const freshStarted = Promise.withResolvers<NativeUpdate>();
++		const freshFinished = Promise.withResolvers<NativeUpdate>();
++		const longFinished = Promise.withResolvers<NativeUpdate>();
++		let longChildId: string | undefined;
++		const bridge = new AcpNativeSubagents("root", root, bus, async update => {
++			updates.push(update);
++			if (update.kind === "finished") {
++				if (update.childSessionId === longChildId) longFinished.resolve(update);
++				else if (updates.length === 5) nestedFinished.resolve(update);
++				else freshFinished.resolve(update);
++			}
++			if (updates.length === 6) freshStarted.resolve(update);
++		});
++		const otherBridge = new AcpNativeSubagents("other", otherRoot, bus, async update => {
++			otherUpdates.push(update);
++		});
++		try {
++			bridge.activate();
++			otherBridge.activate();
++			let parentStops = 0;
++			let nestedStops = 0;
++			const oldOwner = publicSubagentParent(root, "task")!;
++			const parentRun = new PublicSubagentRun(bus, oldOwner, parent, () => {
++				parentStops++;
++				return true;
++			});
++			const nestedRun = new PublicSubagentRun(bus, publicSubagentParent(parent, "eval")!, nested, () => {
++				nestedStops++;
++				return true;
++			});
++			const start = (toolCallId: string, path: string) =>
++				nestedRun.observe(nested, {
++					type: "tool_execution_start",
++					toolName: "read",
++					toolCallId,
++					args: { path },
++				} as AgentSessionEvent);
++			const end = (toolCallId: string) =>
++				nestedRun.observe(nested, {
++					type: "tool_execution_end",
++					toolName: "read",
++					toolCallId,
++					isError: true,
++					result: { content: [{ type: "text", text: "Private tool output." }] },
++				} as AgentSessionEvent);
++			start("private-peer-call", "agent:/MissingPeer");
++			end("private-peer-call");
++			start("private-tool-call-id", "private/file.txt");
++			end("private-tool-call-id");
++			const nestedId = publicSubagentParent(nested, "eval")!.id;
++			expect(await otherBridge.cancel(1, nestedId)).toBe(false);
++			expect(await bridge.cancel(2, nestedId)).toBe(false);
++			expect(await bridge.cancel(1, nestedId)).toBe(true);
++			expect([parentStops, nestedStops]).toEqual([0, 1]);
++			expect(updates.filter(update => update.kind === "finished")).toEqual([]);
++			nestedRun.finish("cancelled", "Private cancellation salvage.");
++			const done = await nestedFinished.promise;
++			expect(updates.map(update => update.kind)).toEqual(["started", "started", "activity", "activity", "finished"]);
++			const item = {
++				version: 1,
++				sessionId: "root",
++				parentSessionId: updates[0].childSessionId,
++				childSessionId: nestedId,
++				kind: "activity",
++				label: "read",
++				itemId: "1",
++			};
++			expect(updates.slice(2, 4)).toEqual([{ ...item, status: "running" }, { ...item, status: "failed" }]);
++			expect(done).toMatchObject({
++				sessionId: "root",
++				parentSessionId: updates[0].childSessionId,
++				childSessionId: nestedId,
++				kind: "finished",
++				status: "cancelled",
++				result: null,
++			});
++			bridge.reset();
++			expect(await bridge.cancel(1, updates[0].childSessionId)).toBe(false);
++			parentRun.finish("completed", "Stale result.");
++			const oldRun = new PublicSubagentRun(bus, oldOwner, parent, () => false);
++			oldRun.finish("completed", "Late start from a previous session.");
++			const fresh = new PublicSubagentRun(bus, publicSubagentParent(root, "task")!, parent, () => true);
++			expect(await freshStarted.promise).toMatchObject({ kind: "started", parentSessionId: "root", model: null });
++			expect(updates[5].childSessionId).not.toBe(updates[0].childSessionId);
++			expect(otherUpdates).toEqual([]);
++			fresh.finish("completed", "Report saved to private/file.txt.");
++			expect(await freshFinished.promise).toMatchObject({ kind: "finished", status: "completed", result: null });
++			const longReport = "Public final result. " + "🐈".repeat(3000);
++			const longRun = new PublicSubagentRun(bus, publicSubagentParent(root, "task")!, parent, () => false);
++			longChildId = publicSubagentParent(parent, "task")!.id;
++			longRun.finish("completed", longReport);
++			const longDone = await longFinished.promise;
++			expect(longDone).toMatchObject({
++				kind: "finished",
++				status: "completed",
++				result: "Public final result. " + "🐈".repeat(2042),
++			});
++		} finally {
++			bridge.dispose();
++			otherBridge.dispose();
++		}
+ 	});
+ 
+ 	it.each([false, true])("holds exact selection through cold discovery (%s)", async exact => {

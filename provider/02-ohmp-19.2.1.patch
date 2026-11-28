@@ -1,0 +1,34 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
+--- a/packages/coding-agent/src/modes/acp/acp-agent.ts
++++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
+@@ -889,7 +889,11 @@
+ 						};
+ 					}
+ 				}
+-				properties[`${key}${OTHER_SUFFIX}`] = { type: "string", title: OTHER_OPTION };
++				properties[`${key}${OTHER_SUFFIX}`] = {
++					type: "string",
++					title: OTHER_OPTION,
++					...(entries.length === 0 ? { description: question.question } : {}),
++				};
+ 			}
+ 
+ 			let timedOut = false;
+@@ -2720,14 +2724,12 @@
+ 	 * Ask the ACP client to confirm plan approval. Returns `true` only on an
+ 	 * explicit `APPROVE_OPTION` selection. Refine, dismissal (`undefined`), or
+ 	 * any unrecognized value falls through to refine semantics — the caller
+-	 * keeps plan mode active and surfaces guidance text to the agent. Clients
+-	 * without `elicitation.form` support auto-approve because there is no
+-	 * confirmation surface available; without that, plan mode would strand
+-	 * the agent (the bug this method exists to fix).
++	 * keeps plan mode active and surfaces guidance text to the agent. A client
++	 * that cannot present the form cannot approve the proposal.
+ 	 */
+ 	async #requestAcpPlanApprovalChoice(sessionId: string, title: string, planContent: string): Promise<boolean> {
+ 		const supportsForm = this.#clientCapabilities?.elicitation?.form != null;
+-		if (!supportsForm) return true;
++		if (!supportsForm) return false;
+ 		// Include a short preview of the plan so the user has context in the
+ 		// dialog. Keep the body bounded — Zed renders elicitation messages
+ 		// inline and a multi-thousand-line plan blows out the dialog.

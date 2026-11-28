@@ -1,0 +1,231 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
+index e72c76c..aacc121 100644
+--- a/packages/coding-agent/src/modes/acp/acp-agent.ts
++++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
+@@ -421,6 +421,7 @@ type ManagedSessionRecord = {
+ type ReplayableMessage = {
+ 	role: string;
+ 	content?: unknown;
++	stopReason?: AssistantMessage["stopReason"];
+ 	errorMessage?: string;
+ 	toolCallId?: string;
+ 	toolName?: string;
+@@ -3024,7 +3025,8 @@ export class AcpAgent implements Agent {
+ 		const cwd = record.session.sessionManager.getCwd();
+ 		const replayedToolCallIds = new Set<string>();
+ 		const replayedToolCallArgs = new Map<string, unknown>();
+-		for (const message of record.session.sessionManager.buildSessionContext().messages as ReplayableMessage[]) {
++		const { messages } = record.session.sessionManager.buildSessionContext({ includeAssistantFailures: true });
++		for (const message of messages as ReplayableMessage[]) {
+ 			for (const notification of this.#messageToReplayNotifications(
+ 				record.protocolSessionId,
+ 				message,
+@@ -3173,13 +3175,18 @@ export class AcpAgent implements Agent {
+ 				}
+ 			}
+ 		}
+-		if (notifications.length === 0 && message.errorMessage && !isSilentAbort(message)) {
++		if (
++			message.errorMessage &&
++			!isSilentAbort(message) &&
++			(message.stopReason === "error" || notifications.length === 0)
++		) {
++			// Give the error its own row when partial output already has a message ID.
+ 			notifications.push({
+ 				sessionId,
+ 				update: {
+ 					sessionUpdate: "agent_message_chunk",
+ 					content: { type: "text", text: message.errorMessage },
+-					messageId,
++					messageId: notifications.length === 0 ? messageId : crypto.randomUUID(),
+ 				},
+ 			});
+ 		}
+diff --git a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+index 6a7ad0f..c4994c4 100644
+--- a/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
++++ b/packages/coding-agent/src/modes/acp/acp-event-mapper.ts
+@@ -1017,6 +1017,8 @@ function extractReadableText(value: unknown): string | undefined {
+ 	const contentBlocks = getContentBlocks(value);
+ 	if (contentBlocks) {
+ 		const text = contentBlocks
++			// ACP already carries typed text blocks as individual content entries.
++			.filter(block => getContentType(block) !== "text")
+ 			.map(block => extractStructuredText(block))
+ 			.filter((chunk): chunk is string => typeof chunk === "string" && chunk.length > 0)
+ 			.join("\n");
+diff --git a/packages/coding-agent/src/session/session-context.ts b/packages/coding-agent/src/session/session-context.ts
+index cbea712..fb1e865 100644
+--- a/packages/coding-agent/src/session/session-context.ts
++++ b/packages/coding-agent/src/session/session-context.ts
+@@ -7,6 +7,7 @@ import {
+ } from "@oh-my-pi/pi-agent-core/compaction";
+ import {
+ 	coerceServiceTierByFamily,
++	type AssistantMessage,
+ 	type Model,
+ 	type OpenAIResponsesHistoryPayload,
+ 	type ServiceTierByFamily,
+@@ -19,6 +20,7 @@ import {
+ 	createCustomMessage,
+ 	INTERRUPTED_THINKING_MESSAGE_TYPE,
+ 	isEmptyErrorTurn,
++	isSilentAbort,
+ 	PLAN_MODE_CONTEXT_MESSAGE_TYPE,
+ 	PREWALK_PLAN_MESSAGE_TYPE,
+ 	REWIND_REPORT_MESSAGE_TYPE,
+@@ -180,6 +182,8 @@ export interface BuildSessionContextOptions {
+ 	transcript?: boolean;
+ 	/** In transcript mode, elide entries replaced by the latest compaction. */
+ 	collapseCompactedHistory?: boolean;
++	/** Keep the text and error of failed assistant turns for ACP history replay. */
++	includeAssistantFailures?: boolean;
+ 	/**
+ 	 * Tool calls the live agent loop is still executing. They count as paired, so a
+ 	 * mid-turn rebuild keeps the in-flight assistant turn; the loop appends their results.
+@@ -476,13 +480,19 @@ export function buildSessionContext(
+ 		}
+ 	}
+ 
++	const keepAssistantFailure = (message: AssistantMessage) =>
++		options?.includeAssistantFailures === true &&
++		message.stopReason === "error" &&
++		!!message.errorMessage &&
++		!isSilentAbort(message);
++
+ 	const appendMessage = (entry: SessionEntry) => {
+ 		handleEntryResetTracking(entry);
+ 		if (entry.type === "message") {
+ 			if (
+ 				!options?.transcript &&
+ 				entry.message.role === "assistant" &&
+-				(entry.message.retryRecovery || isEmptyErrorTurn(entry.message))
++				(entry.message.retryRecovery || (isEmptyErrorTurn(entry.message) && !keepAssistantFailure(entry.message)))
+ 			) {
+ 				return;
+ 			}
+@@ -798,7 +808,7 @@ export function buildSessionContext(
+ 			.map(block =>
+ 				block.type === "thinking" && block.thinkingSignature ? { ...block, thinkingSignature: undefined } : block,
+ 			);
+-		if (normalized.length === 0 && !options?.transcript) {
++		if (normalized.length === 0 && !options?.transcript && !keepAssistantFailure(message)) {
+ 			messages.splice(i, 1);
+ 		} else {
+ 			const rewritten = { ...message, content: normalized };
+@@ -826,7 +836,8 @@ export function buildSessionContext(
+ 			if (message?.role !== "assistant") continue;
+ 			if (message.stopReason !== "aborted" && message.stopReason !== "error") continue;
+ 			const next = messages[i + 1];
+-			if (next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE) continue;
++			const keepForReplay = keepAssistantFailure(message);
++			if (!keepForReplay && next?.role === "custom" && next.customType === INTERRUPTED_THINKING_MESSAGE_TYPE) continue;
+ 			// A failed turn that emitted tool calls persists paired synthetic
+ 			// tool_result placeholders after it. Dropping only the assistant would
+ 			// strand those results with no preceding tool_use — a shape providers
+@@ -835,7 +846,12 @@ export function buildSessionContext(
+ 			for (const block of message.content) {
+ 				if (block.type === "toolCall") droppedToolCallIds.add(block.id);
+ 			}
+-			messages.splice(i, 1);
++			if (keepForReplay) {
++				// Replay only the failed reply's visible text and error.
++				messages[i] = { ...message, content: message.content.filter(block => block.type === "text") };
++			} else {
++				messages.splice(i, 1);
++			}
+ 			if (droppedToolCallIds.size > 0) {
+ 				for (let j = messages.length - 1; j >= i; j--) {
+ 					const candidate = messages[j];
+diff --git a/packages/coding-agent/test/acp-agent.test.ts b/packages/coding-agent/test/acp-agent.test.ts
+index 5f9895b..445d7b3 100644
+--- a/packages/coding-agent/test/acp-agent.test.ts
++++ b/packages/coding-agent/test/acp-agent.test.ts
+@@ -2364,6 +2364,51 @@ describe("ACP agent", () => {
+ 		await Bun.sleep(0);
+ 	});
+ 
++	it("replays the provider error after partial assistant text", async () => {
++		const harness = await createHarness();
++		const stored = new FakeAgentSession(harness.cwdA);
++		harness.sessions.push(stored);
++		stored.sessionManager.appendMessage({ role: "user", content: "start", timestamp: Date.now() });
++		const partial = makeAssistantMessage("Partial reply", "Synthetic thought");
++		stored.sessionManager.appendMessage({
++			...partial,
++			content: [
++				...partial.content,
++				{ type: "toolCall", name: "read", id: "interrupted-read", arguments: { path: "fixture.txt" } },
++			],
++			stopReason: "error",
++			errorMessage: "The provider stopped responding.",
++		});
++		stored.sessionManager.appendMessage({
++			role: "toolResult",
++			toolCallId: "interrupted-read",
++			toolName: "read",
++			content: [{ type: "text", text: "Synthetic interrupted tool result" }],
++			isError: true,
++			timestamp: Date.now(),
++		});
++		await stored.sessionManager.ensureOnDisk();
++		await stored.sessionManager.flush();
++
++		expect(stored.sessionManager.buildSessionContext().messages.map(message => message.role)).toEqual(["user"]);
++		await harness.agent.loadSession({ sessionId: stored.sessionId, cwd: harness.cwdA, mcpServers: [] });
++
++		const updates = harness.updates
++			.filter(update => update.sessionId === stored.sessionId)
++			.map(update => update.update);
++		const chunks = updates.filter(update => update.sessionUpdate === "agent_message_chunk");
++		expect(chunks.map(chunk => chunk.content)).toEqual([
++			{ type: "text", text: "Partial reply" },
++			{ type: "text", text: "The provider stopped responding." },
++		]);
++		expect(chunks[0]?.messageId).not.toBe(chunks[1]?.messageId);
++		expect(updates.some(update => update.sessionUpdate === "agent_thought_chunk" || "toolCallId" in update)).toBe(false);
++		expectAcpNotifications(harness.updates);
++
++		harness.abortController.abort();
++		await Bun.sleep(0);
++	});
++
+ 	it("does not replay silent-abort marker as agent_message_chunk to ACP clients", async () => {
+ 		const harness = await createHarness();
+ 		const stored = new FakeAgentSession(harness.cwdA);
+diff --git a/packages/coding-agent/test/acp-event-mapper.test.ts b/packages/coding-agent/test/acp-event-mapper.test.ts
+index 9a3cc78..566d8cf 100644
+--- a/packages/coding-agent/test/acp-event-mapper.test.ts
++++ b/packages/coding-agent/test/acp-event-mapper.test.ts
+@@ -630,6 +630,31 @@ describe("ACP event mapper", () => {
+ 		expect(JSON.stringify(update.content ?? [])).not.toContain('"op":"wait"');
+ 	});
+ 
++	it("keeps individual tool text blocks once in progress and result updates", () => {
++		const args = { command: "example" };
++		const common = { toolCallId: "multi-block", toolName: "bash" };
++		const result = {
++			content: [
++				{ type: "text" as const, text: "first line" },
++				{ type: "text" as const, text: "second line" },
++			],
++		};
++
++		for (const event of [
++			{ ...common, type: "tool_execution_update", args, partialResult: result },
++			{ ...common, type: "tool_execution_end", result, isError: false },
++		] satisfies AgentSessionEvent[]) {
++			const updates = mapAgentSessionEventToAcpSessionUpdates(event, "s1", { getToolArgs: () => args });
++			expect(updates[0]?.update).toMatchObject({
++				sessionUpdate: "tool_call_update",
++				content: [
++					{ type: "content", content: { type: "text", text: "$ example" } },
++					...result.content.map(content => ({ type: "content", content })),
++				],
++			});
++		}
++	});
++
+ 	it("keeps terminal content alongside readable text", () => {
+ 		const updates = mapAgentSessionEventToAcpSessionUpdates(
+ 			{

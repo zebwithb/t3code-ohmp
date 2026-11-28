@@ -1,0 +1,194 @@
+name: Windows OHMP nightly
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '37 */4 * * *'
+permissions: { contents: read }
+concurrency:
+  group: ohmp-nightly-channel
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.repository == 'zebwithb/t3code-ohmp' && github.ref == 'refs/heads/ohmp-control'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write, pull-requests: write, statuses: write }
+    outputs:
+      active: ${{ steps.plan.outputs.active }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      previous_public: ${{ steps.plan.outputs.previous_public }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - name: Reconcile the newest published upstream nightly
+        id: plan
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          python3 sync.py plan --out source-plan.json
+          python3 channel.py plan --sync source-plan.json --out channel-plan.json
+          python3 channel.py status --plan channel-plan.json --state pending
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: release-plan
+          path: |
+            source-plan.json
+            channel-plan.json
+          if-no-files-found: error
+          retention-days: 7
+  provider:
+    needs: plan
+    if: needs.plan.outputs.active == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with: { node-version: '26.13.1', package-manager-cache: false }
+      - name: Reconstruct pinned OHMP; exercise ACP wire, account scope and native ancestry
+        shell: pwsh
+        run: ./provider/build.ps1 -Output "$env:RUNNER_TEMP/provider/omp.exe"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: tested-provider, path: '${{ runner.temp }}/provider/omp.exe', compression-level: 0, if-no-files-found: error, retention-days: 2 }
+  wsl:
+    needs: plan
+    if: needs.plan.outputs.active == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { path: control, ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: ./control/.github/actions/checkout-source
+        with: { sha: '${{ matrix.source }}' }
+      - name: Build and smoke-test the matching Linux runtime for the Windows WSL backend
+        working-directory: source
+        env: { BUILD_VERSION: '${{ matrix.version }}' }
+        run: bash ../control/build-wsl.sh "$BUILD_VERSION" "$RUNNER_TEMP/wsl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: 'wsl-${{ matrix.slot }}', path: '${{ runner.temp }}/wsl/*.tar.gz', compression-level: 0, if-no-files-found: error, retention-days: 2 }
+  payload:
+    needs: [plan, provider, wsl]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { path: control, ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: ./control/.github/actions/checkout-source
+        with: { sha: '${{ matrix.source }}' }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: 'wsl-${{ matrix.slot }}', path: wsl }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: tested-provider, path: provider }
+      - name: Build independently branded, unsigned desktop
+        shell: pwsh
+        env: { BUILD_VERSION: '${{ matrix.version }}', UPSTREAM_TAG: '${{ matrix.upstream }}' }
+        run: ./control/build.ps1 -Source "$pwd/source" -Version $env:BUILD_VERSION -UpstreamTag $env:UPSTREAM_TAG -Output "$env:RUNNER_TEMP/product" -Omp "$pwd/provider/omp.exe" -WslRuntime "$pwd/wsl/t3-$env:BUILD_VERSION-linux-x64.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with: { name: 'unpacked-${{ matrix.slot }}', path: '${{ runner.temp }}/product/win-unpacked', include-hidden-files: true, compression-level: 0, if-no-files-found: error, retention-days: 2 }
+  sign:
+    needs: [plan, payload]
+    if: github.repository == 'zebwithb/t3code-ohmp' && github.ref == 'refs/heads/ohmp-control' && needs.plan.outputs.active == 'true'
+    environment: fork-signing
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with: { node-version: '26.13.1', package-manager-cache: false }
+      - name: Install locked packager, no candidate dependency or lifecycle script
+        working-directory: package-tools
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: 'unpacked-${{ matrix.slot }}', path: '${{ runner.temp }}/payload' }
+      - name: Sign and verify app, provider, installer and final update hashes
+        env: { FLEET_PFX: '${{ secrets.FLEET_PFX }}', FLEET_PASSWORD: '${{ secrets.FLEET_PASSWORD }}', BUILD_VERSION: '${{ matrix.version }}' }
+        shell: pwsh
+        run: ./sign.ps1 -Unpacked "$env:RUNNER_TEMP/payload" -Version $env:BUILD_VERSION -Output "$env:RUNNER_TEMP/signed"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: signed-${{ matrix.slot }}
+          path: |
+            ${{ runner.temp }}/signed/T3-Code-OHMP-*.exe
+            ${{ runner.temp }}/signed/T3-Code-OHMP-*.exe.blockmap
+            ${{ runner.temp }}/signed/nightly.yml
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+  upgrade:
+    needs: [plan, sign]
+    runs-on: windows-2025
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: release-plan, path: plan }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.plan.outputs.previous_public == 'false'
+        with: { name: signed-a, path: a }
+      - name: Use the previous published installer, never a rebuild of it
+        if: needs.plan.outputs.previous_public == 'true'
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: python channel.py previous --plan plan/channel-plan.json --dir a
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: signed-b, path: b }
+      - name: Prove signed desktop Update, saved user state, native child details and scoped Stop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'; $PSNativeCommandUseErrorActionPreference=$true
+          ./trust/Trust-FleetPublisher.ps1
+          py -3.12 -m pip install --disable-pip-version-check playwright==1.49.1 psutil==6.1.1 PyYAML==6.0.2
+          $plan=Get-Content -Raw plan/channel-plan.json | ConvertFrom-Json
+          $a=(Resolve-Path ('a/T3-Code-OHMP-'+$plan.a.version+'-x64.exe')).Path
+          $b=(Resolve-Path ('b/T3-Code-OHMP-'+$plan.b.version+'-x64.exe')).Path
+          $signer=([Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path trust/ohmp-nightly.cer).Path)).Thumbprint
+          $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          py -3.12 proof/upgrade.py --installer-a $a --installer-b $b --feed-dir (Resolve-Path b).Path --version-a $plan.a.version --version-b $plan.b.version --thumbprint $signer --chromium $edge --evidence-dir "$pwd/evidence"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with: { name: desktop-update-proof, path: evidence, retention-days: 14, if-no-files-found: warn }
+  proof-status:
+    needs: [plan, upgrade]
+    if: always() && needs.plan.result == 'success' && needs.plan.outputs.active == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions: { contents: read, statuses: write }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: release-plan, path: plan }
+      - name: Attach the actual proof outcome to the exact source-sync PR head
+        env: { GH_TOKEN: '${{ github.token }}', PROOF: '${{ needs.upgrade.result }}' }
+        run: |
+          if [ "$PROOF" = success ]; then state=success; else state=failure; fi
+          python3 channel.py status --plan plan/channel-plan.json --state "$state"
+          test "$state" = success
+  publish:
+    needs: [plan, proof-status]
+    if: github.repository == 'zebwithb/t3code-ohmp' && github.ref == 'refs/heads/ohmp-control' && needs.plan.outputs.active == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions: { contents: write, pull-requests: write, statuses: read }
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: release-plan, path: plan }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with: { name: signed-b, path: signed }
+      - name: Promote only the tested source and publish the exact bytes that passed
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          python3 sync.py promote --plan plan/source-plan.json
+          python3 channel.py publish --plan plan/channel-plan.json --dir signed

@@ -1,0 +1,78 @@
+diff --git a/packages/coding-agent/src/modes/acp/acp-agent.ts b/packages/coding-agent/src/modes/acp/acp-agent.ts
+index e72c76c..522401d 100644
+--- a/packages/coding-agent/src/modes/acp/acp-agent.ts
++++ b/packages/coding-agent/src/modes/acp/acp-agent.ts
+@@ -218,6 +218,7 @@ type PromptTurnState = {
+ 	 */
+ 	cleanup: Promise<void> | undefined;
+ 	usageBaseline: UsageStatistics;
++	mainAgentUsage: Usage | undefined;
+ 	unsubscribe: (() => void) | undefined;
+ 	resolve: (value: PromptResponse) => void;
+ 	reject: (reason?: unknown) => void;
+@@ -1081,6 +1082,7 @@ export class AcpAgent implements Agent {
+ 			// agent-shell gate `_session/steering` on it.
+ 			_meta: {
+ 				steering: { supported: true },
++				ompPromptUsage: { version: 1, scope: "main_agent" },
+ 			},
+ 		};
+ 	}
+@@ -1281,15 +1283,41 @@ export class AcpAgent implements Agent {
+ 					errorTextDelivery: undefined,
+ 					cleanup: undefined,
+ 					usageBaseline: this.#cloneUsageStatistics(record.session.sessionManager.getUsageStatistics()),
++					mainAgentUsage: undefined,
+ 					unsubscribe: undefined,
+ 					resolve: pendingPrompt.resolve,
+ 					reject: pendingPrompt.reject,
+ 					promise: pendingPrompt.promise,
+ 				};
+ 
+-				record.promptTurn.unsubscribe = record.session.subscribe(event => {
++				const promptTurn = record.promptTurn;
++				// The root agent emits each finalized model response here. Child task
++				// usage reaches the session ledger through tool results on a different path.
++				const unsubscribeUsage = record.session.agent.subscribe(event => {
++					if (event.type !== "message_end" || event.message.role !== "assistant") return;
++					const { input, output, cacheRead, cacheWrite, totalTokens } = event.message.usage;
++					if (totalTokens === 0) return;
++					const usage = (promptTurn.mainAgentUsage ??= {
++						inputTokens: 0,
++						outputTokens: 0,
++						totalTokens: 0,
++						cachedReadTokens: 0,
++						cachedWriteTokens: 0,
++					});
++					// OHMP splits uncached input, cache reads and cache writes.
++					usage.inputTokens += input + cacheRead + cacheWrite;
++					usage.outputTokens += output;
++					usage.totalTokens += totalTokens;
++					usage.cachedReadTokens = (usage.cachedReadTokens ?? 0) + cacheRead;
++					usage.cachedWriteTokens = (usage.cachedWriteTokens ?? 0) + cacheWrite;
++				});
++				const unsubscribeEvents = record.session.subscribe(event => {
+ 					this.#trackPromptEvent(record, event);
+ 				});
++				promptTurn.unsubscribe = () => {
++					unsubscribeUsage();
++					unsubscribeEvents();
++				};
+ 
+ 				// Cancelled before the turn ever started (dispatch window or
+ 				// queued behind a cancelled predecessor): settle the wire
+@@ -2332,7 +2360,13 @@ export class AcpAgent implements Agent {
+ 			promptTurn.reject(error);
+ 			return;
+ 		}
+-		promptTurn.resolve(response ?? { stopReason: "end_turn" });
++		const result = response ?? { stopReason: "end_turn" };
++		const usage = promptTurn.mainAgentUsage;
++		promptTurn.resolve(
++			usage === undefined
++				? result
++				: { ...result, _meta: { ...result._meta, ompPromptUsage: { scope: "main_agent", usage: { ...usage } } } },
++		);
+ 	}
+ 
+ 	#resolveStopReason(
