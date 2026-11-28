@@ -71,6 +71,12 @@ export const OrchestrationEffectRequestV2 = Schema.Union([
     subagent: Schema.optional(Schema.Struct({ id: NodeId, nativeTaskId: Schema.String })),
   }),
   Schema.Struct({
+    type: Schema.Literal("provider-subagent.stop"),
+    providerSessionId: ProviderSessionId,
+    providerThreadId: ProviderThreadId,
+    nativeTaskId: Schema.String,
+  }),
+  Schema.Struct({
     type: Schema.Literal("provider-turn.steer"),
     providerSessionId: ProviderSessionId,
     providerThreadId: ProviderThreadId,
@@ -166,6 +172,7 @@ export const PROCESS_BOUND_EFFECT_TYPES = [
   "provider-session.apply-thread-title",
   "provider-turn.start",
   "provider-turn.interrupt",
+  "provider-subagent.stop",
   "provider-turn.steer",
   "provider-turn.restart",
   "runtime-request.respond",

@@ -816,6 +816,115 @@ it.effect(
     }).pipe(Effect.scoped, Effect.provide(persistence)),
 );
 
+it.effect("persists dated native activity between stable run-less transcript items", () =>
+  Effect.gen(function* () {
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const events = yield* EventStore.EventStoreV2;
+    const source = candidate(CODEX_MODEL_SELECTION, "dated-native-history");
+    const threadId = yield* seedOwner(source);
+    const nativeSessionId = source.source.providerSessionId;
+    const startTime = "2023-08-09T10:11:12.345Z";
+    const resultTime = "2023-08-09T10:11:15.678Z";
+    const activity = { callId: "native-todo", afterMessageCount: 1 };
+    const adapter = {
+      openSession: () =>
+        Effect.succeed({
+          readThreadSnapshot: ({ providerThread }) =>
+            Effect.succeed({
+              providerThread,
+              messages: (["before", "after"] as const).map((text, index) => ({
+                id: MessageId.make(text),
+                threadId,
+                runId: null,
+                nodeId: null,
+                role: index === 0 ? "user" : "assistant",
+                createdBy: index === 0 ? "user" : "agent",
+                creationSource: "provider",
+                text,
+                attachments: [],
+                streaming: false,
+                createdAt: now,
+                updatedAt: now,
+              })),
+              runtimeRequests: [],
+              historicalActivity: {
+                nativeSessionId,
+                items: [
+                  {
+                    ...activity,
+                    entryId: "assistant",
+                    kind: "tool_start",
+                    name: "todo",
+                    recordedAt: startTime,
+                  },
+                  {
+                    ...activity,
+                    entryId: "result",
+                    kind: "tool_result",
+                    name: "todo",
+                    status: "completed",
+                    output: "saved",
+                    recordedAt: resultTime,
+                  },
+                  {
+                    ...activity,
+                    entryId: "result",
+                    kind: "todo_list",
+                    steps: [],
+                    recordedAt: resultTime,
+                  },
+                ],
+              },
+            }),
+        } satisfies Pick<ProviderAdapter.ProviderAdapterV2SessionRuntime, "readThreadSnapshot">),
+    } as unknown as ProviderAdapter.ProviderAdapterV2["Service"];
+    const importer = yield* makeImporter([], Effect.void, () => Effect.succeed(adapter));
+    const importHistory = importer.importNativeHistory({
+      threadId,
+      workspaceRoot: "/workspace/project",
+    });
+    expect(yield* importHistory).toBe(2);
+    const readEvents = events.read({ threadId }).pipe(Stream.runCollect);
+    const stored = yield* readEvents;
+    expect(yield* importHistory).toBe(0);
+    expect(yield* readEvents).toEqual(stored);
+
+    const page = yield* projections.getTimelinePage(threadId, { view: "activity", limit: 10 });
+    expect(page.items.map(({ item }) => [item.type, item.ordinal, item.runId])).toEqual([
+      ["user_message", 1, null],
+      ["dynamic_tool", 2, null],
+      ["dynamic_tool", 3, null],
+      ["todo_list", 4, null],
+      ["assistant_message", 5, null],
+    ]);
+    const items = page.items.map(({ item }) => item);
+    expect(items[0]?.id).toMatch(/:000000$/);
+    expect(items[4]?.id).toMatch(/:000001$/);
+    expect(items[1]).toMatchObject({ input: null, startedAt: null, completedAt: null });
+    expect(items[2]).toMatchObject({
+      input: null,
+      startedAt: null,
+      completedAt: null,
+      output: "saved",
+    });
+    expect(items[3]).toMatchObject({ steps: [], startedAt: null, completedAt: null });
+    expect(items.slice(1, 4).map((item) => DateTime.formatIso(item.updatedAt))).toEqual([
+      startTime,
+      resultTime,
+      resultTime,
+    ]);
+    const activityIds = new Set(items.slice(1, 4).map((item) => item.id));
+    expect(
+      stored.flatMap(({ event }) =>
+        event.type === "turn-item.updated" && activityIds.has(event.payload.id)
+          ? [DateTime.formatIso(event.occurredAt)]
+          : [],
+      ),
+    ).toEqual([startTime, resultTime, resultTime]);
+    expect(stored.some(({ event }) => event.type === "plan.updated")).toBe(false);
+  }).pipe(Effect.scoped, Effect.provide(persistence)),
+);
+
 it.effect("releases the ACP import lock when a native session never answers", () =>
   Effect.gen(function* () {
     const projections = yield* ProjectionStore.ProjectionStoreV2;

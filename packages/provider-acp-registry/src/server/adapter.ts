@@ -12,6 +12,8 @@ import {
 import { extractDroidElicitationForm } from "./droidAcp.ts";
 import { makeKimiPromptOutcomeWatch } from "./kimiAcp.ts";
 import { extractOmpElicitationForm } from "./ompAcp.ts";
+import { registerOmpAcpExtensions } from "./ompCompaction.ts";
+import { ompNativeSubagents, ompSubagentClientCapabilities } from "./ompSubagents.ts";
 import { extractOpenCodeElicitationForm } from "./opencodeAcp.ts";
 import {
   copilotClientCapabilitiesMeta,
@@ -284,7 +286,13 @@ export const makeAcpRegistryAdapterV2 = Effect.fn("makeAcpRegistryAdapterV2")(fu
     ...(isDroid
       ? { extractElicitationForm: extractDroidElicitationForm }
       : isOmp
-        ? { extractElicitationForm: extractOmpElicitationForm }
+        ? {
+            extractElicitationForm: extractOmpElicitationForm,
+            registerExtensions: registerOmpAcpExtensions,
+            clientCapabilitiesMeta: ompSubagentClientCapabilities,
+            nativeSubagents: ompNativeSubagents,
+            collectOhmpReplayActivity: true,
+          }
         : isOpenCode
           ? { extractElicitationForm: extractOpenCodeElicitationForm }
           : {}),

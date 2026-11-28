@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Imported item IDs use a synchronous hash.
+import { createHash } from "node:crypto";
+
 import {
   DEFAULT_MODEL,
   DEFAULT_MODEL_BY_PROVIDER,
@@ -10,6 +13,7 @@ import {
   AgentSessionSource,
   EventId,
   MessageId,
+  PlanId,
   ProjectId,
   ProviderDriverKind,
   ThreadId,
@@ -34,6 +38,10 @@ import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
+import type {
+  ProviderAdapterV2HistoricalActivity,
+  ProviderAdapterV2ThreadSnapshot,
+} from "@t3tools/provider-core/server/ProviderAdapter";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "../orchestration-v2/ProviderAdapterRegistry.ts";
@@ -109,12 +117,109 @@ type HistoryMessage = Omit<AgentSessionScanner.AgentSessionThreadMessage, "role"
   readonly role: AgentSessionScanner.AgentSessionThreadMessage["role"] | "reasoning";
 };
 
+function nativeActivityEvent(input: {
+  readonly threadId: ThreadId;
+  readonly nativeSessionId: string;
+  readonly activity: ProviderAdapterV2HistoricalActivity;
+  readonly ordinal: number;
+}): OrchestrationV2DomainEvent {
+  const { activity, threadId, nativeSessionId } = input;
+  const sourceIdentity = createHash("sha256")
+    .update(JSON.stringify([nativeSessionId, activity.kind, activity.entryId, activity.callId]))
+    .digest("hex");
+  const id = TurnItemId.make(
+    `${IMPORT_EVENT_PREFIX}:native-activity:${threadId}:${sourceIdentity}`,
+  );
+  const at = dateTime(activity.recordedAt);
+  const common = {
+    id,
+    threadId,
+    runId: null,
+    nodeId: null,
+    providerThreadId: null,
+    providerTurnId: null,
+    nativeItemRef: null,
+    parentItemId: null,
+    ordinal: input.ordinal,
+    startedAt: null,
+    completedAt: null,
+    updatedAt: at,
+  };
+  const payload: OrchestrationV2TurnItem =
+    activity.kind === "todo_list"
+      ? {
+          ...common,
+          type: "todo_list",
+          title: null,
+          status: "completed",
+          planId: PlanId.make(id),
+          steps: activity.steps,
+        }
+      : {
+          ...common,
+          type: "dynamic_tool",
+          title: activity.kind === "tool_start" ? "Tool call" : "Tool result",
+          toolName: activity.name,
+          status: activity.kind === "tool_start" ? "idle" : activity.status,
+          input: null,
+          ...(activity.kind === "tool_result" && activity.output !== undefined
+            ? { output: activity.output }
+            : {}),
+        };
+  return { id: EventId.make(id), type: "turn-item.updated", threadId, occurredAt: at, payload };
+}
+
+function nativeHistoryEvents(
+  threadId: ThreadId,
+  nativeSessionId: string,
+  snapshot: ProviderAdapterV2ThreadSnapshot,
+) {
+  const activity = snapshot.historicalActivity;
+  const items = activity?.nativeSessionId === nativeSessionId ? activity.items : [];
+  const reasoningIds = new Set(snapshot.reasoningMessageIds);
+  const events: OrchestrationV2DomainEvent[] = [];
+  let activityIndex = 0;
+  let messageIndex = 0;
+  let ordinal = 0;
+
+  for (let position = 0; position <= snapshot.messages.length; position++) {
+    while (items[activityIndex]?.afterMessageCount === position) {
+      const item = items[activityIndex]!;
+      events.push(
+        nativeActivityEvent({ threadId, nativeSessionId, activity: item, ordinal: ++ordinal }),
+      );
+      activityIndex++;
+    }
+    const message = snapshot.messages[position];
+    if (
+      message === undefined ||
+      (message.role !== "user" && message.role !== "assistant") ||
+      message.text.trim() === ""
+    )
+      continue;
+    events.push(
+      ...messageEvents({
+        threadId,
+        index: messageIndex++,
+        ordinal: ++ordinal,
+        message: {
+          role: reasoningIds.has(message.id) ? "reasoning" : message.role,
+          text: message.text,
+          createdAt: DateTime.formatIso(message.createdAt),
+        },
+      }),
+    );
+  }
+  return { events, messageCount: messageIndex };
+}
+
 function messageEvents(input: {
   readonly threadId: ThreadId;
   readonly index: number;
+  readonly ordinal?: number;
   readonly message: HistoryMessage;
 }): ReadonlyArray<OrchestrationV2DomainEvent> {
-  const ordinal = input.index + 1;
+  const ordinal = input.ordinal ?? input.index + 1;
   const suffix = String(input.index).padStart(6, "0");
   const messageId = MessageId.make(`${input.threadId}:${suffix}`);
   const turnItemId = TurnItemId.make(
@@ -558,32 +663,6 @@ const make = Effect.gen(function* () {
           ? records
           : null,
     );
-    // Thread commands write whole thread rows, so hold their lock from the
-    // re-read through the write to keep both this marker and their changes.
-    const commit = (messages: ReadonlyArray<HistoryMessage>) =>
-      threadCommands.withLock(
-        input.threadId,
-        Effect.gen(function* () {
-          const current = yield* pendingThread;
-          if (current === null) return 0;
-          yield* eventSink.write({
-            events: [
-              ...messages.flatMap((message, index) =>
-                messageEvents({ threadId: input.threadId, index, message }),
-              ),
-              {
-                id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
-                type: "thread.metadata-updated",
-                threadId: input.threadId,
-                providerInstanceId: current.thread.providerInstanceId,
-                occurredAt: yield* DateTime.now,
-                payload: { ...current.thread, historyOrigin: "v1_import" },
-              },
-            ],
-          });
-          return messages.length;
-        }),
-      );
     const records = yield* pendingThread;
     if (records === null) return 0;
     const { thread, providerThreads } = records;
@@ -620,20 +699,39 @@ const make = Effect.gen(function* () {
         Effect.timeout(NATIVE_HISTORY_READ_TIMEOUT),
         Effect.scoped,
       );
-    const reasoningIds = new Set(snapshot.reasoningMessageIds);
-    const messages = snapshot.messages.flatMap((message) =>
-      (message.role === "user" || message.role === "assistant") && message.text.trim() !== ""
-        ? [
+    const history = nativeHistoryEvents(input.threadId, nativeThreadId, snapshot);
+    // The thread is usable while the session loads. Recheck its native binding and
+    // import marker under the same lock used by commands that write the thread.
+    return yield* threadCommands.withLock(
+      input.threadId,
+      Effect.gen(function* () {
+        const current = yield* pendingThread;
+        if (
+          current === null ||
+          !current.providerThreads.some(
+            (candidate) =>
+              candidate.id === providerThread.id &&
+              candidate.appThreadId === input.threadId &&
+              candidate.nativeThreadRef?.nativeId === nativeThreadId,
+          )
+        )
+          return 0;
+        yield* eventSink.write({
+          events: [
+            ...history.events,
             {
-              role: reasoningIds.has(message.id) ? ("reasoning" as const) : message.role,
-              text: message.text,
-              createdAt: DateTime.formatIso(message.createdAt),
+              id: EventId.make(`${IMPORT_EVENT_PREFIX}:thread:${input.threadId}:native-history`),
+              type: "thread.metadata-updated",
+              threadId: input.threadId,
+              providerInstanceId: current.thread.providerInstanceId,
+              occurredAt: yield* DateTime.now,
+              payload: { ...current.thread, historyOrigin: "v1_import" },
             },
-          ]
-        : [],
+          ],
+        });
+        return history.messageCount;
+      }),
     );
-    // Loading the session can take a while, and the thread is usable meanwhile.
-    return yield* commit(messages);
   });
 
   return { importRecentAgentThreads, importNativeHistory };

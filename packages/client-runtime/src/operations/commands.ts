@@ -26,6 +26,7 @@ import {
   type RunId,
   type RuntimeMode,
   type RuntimeRequestId,
+  supportsOmpNativeSubagentStop,
   type ThreadId,
   type ThreadEnvMode,
   type UploadChatAttachment,
@@ -935,7 +936,11 @@ export const interruptThreadTurn = Effect.fn("EnvironmentCommands.interruptThrea
       }
       threadId = subagent.childThreadId;
     } else {
-      if (subagent?.runId == null) return { sequence: 0 };
+      if (
+        subagent === undefined ||
+        (subagent.runId === null && !supportsOmpNativeSubagentStop(subagent))
+      )
+        return { sequence: 0 };
       return yield* dispatch({
         type: "subagent.stop",
         commandId: yield* allocateCommandId(input),

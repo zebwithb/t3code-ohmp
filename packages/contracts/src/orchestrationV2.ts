@@ -1048,6 +1048,8 @@ export const OrchestrationV2Subagent = Schema.Struct({
   childThreadId: Schema.NullOr(ThreadId),
   remoteChild: Schema.optional(OrchestrationV2RemoteTaskChild),
   nativeTaskRef: Schema.NullOr(OrchestrationV2ProviderRef),
+  /** Only set for a child admitted through the negotiated OHMP native-subagent extension. */
+  nativeStop: Schema.optionalKey(Schema.Literal("omp-acp-v1")),
   prompt: Schema.String,
   title: Schema.NullOr(Schema.String),
   model: Schema.NullOr(Schema.String),
@@ -1078,6 +1080,24 @@ export const OrchestrationV2Subagent = Schema.Struct({
   resultOmitted: DedupedBodyMarker,
 });
 export type OrchestrationV2Subagent = typeof OrchestrationV2Subagent.Type;
+
+export const isOmpNativeSubagentId = (id: string): boolean =>
+  /^omp:child:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
+
+export function supportsOmpNativeSubagentStop(
+  subagent: Pick<OrchestrationV2Subagent, "origin" | "driver" | "nativeTaskRef" | "nativeStop">,
+): boolean {
+  const ref = subagent.nativeTaskRef;
+  return (
+    subagent.origin === "provider_native" &&
+    subagent.driver === "acpRegistry" &&
+    subagent.nativeStop === "omp-acp-v1" &&
+    ref?.driver === subagent.driver &&
+    ref.strength === "strong" &&
+    ref.nativeId !== null &&
+    isOmpNativeSubagentId(ref.nativeId)
+  );
+}
 
 export function isOrchestrationV2WorkActive(
   status: OrchestrationV2ExecutionNode["status"],
@@ -1911,6 +1931,14 @@ const OrchestrationV2FeedbackRequestFields = {
   feedbackStatus: AgentFeedbackRequestStatus,
 } as const;
 
+const CommandOutputImages = Schema.Array(
+  Schema.Struct({
+    type: Schema.Literal("image"),
+    mimeType: Schema.Literal("image/png"),
+    data: Schema.optional(Schema.String),
+  }),
+);
+
 export const OrchestrationV2TurnItem = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2TurnItemBaseFields,
@@ -1992,6 +2020,7 @@ export const OrchestrationV2TurnItem = Schema.Union([
     type: Schema.Literal("command_execution"),
     input: Schema.String,
     output: Schema.optional(Schema.String),
+    outputImages: Schema.optional(CommandOutputImages),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
     outputIndicatesFailure: Schema.optional(Schema.Boolean),
@@ -2894,6 +2923,7 @@ export const OrchestrationV2TurnItemJson = Schema.Union([
     type: Schema.Literal("command_execution"),
     input: Schema.String,
     output: Schema.optional(Schema.String),
+    outputImages: Schema.optional(CommandOutputImages),
     /** Set on the wire when output was withheld; fetch it with getTurnItem. */
     outputOmitted: Schema.optional(Schema.Boolean),
     outputIndicatesFailure: Schema.optional(Schema.Boolean),
@@ -3696,7 +3726,7 @@ export const OrchestrationV2Command = Schema.Union([
     type: Schema.Literal("subagent.stop"),
     commandId: CommandId,
     threadId: ThreadId,
-    runId: RunId,
+    runId: Schema.NullOr(RunId),
     subagentId: NodeId,
   }),
   Schema.Struct({

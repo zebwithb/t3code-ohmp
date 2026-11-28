@@ -12,6 +12,7 @@ import {
   OrchestrationV2PendingBackgroundTask,
   OrchestrationV2ProviderSession,
   OrchestrationV2PlanArtifact,
+  type OrchestrationV2PlanStep,
   OrchestrationV2ProviderCapabilities,
   OrchestrationV2ProviderFailure,
   OrchestrationV2ProviderRetry,
@@ -104,6 +105,8 @@ export const ProviderAdapterV2Event = Schema.Union([
     driver: ProviderDriverKind,
     appThread: OrchestrationV2AppThread,
     createOnly: Schema.optional(Schema.Boolean),
+    /** Native async child creation belongs to this original root turn, even after it settles. */
+    subagentOwnerTurnId: Schema.optionalKey(ProviderTurnId),
   }),
   Schema.Struct({
     type: Schema.Literal("provider_session.updated"),
@@ -655,11 +658,31 @@ export interface ProviderAdapterV2RuntimeRequestResponseInput {
   readonly answers?: ProviderUserInputAnswers;
 }
 
+export type ProviderAdapterV2HistoricalActivity = {
+  readonly entryId: string;
+  readonly callId: string;
+  readonly recordedAt: string;
+  readonly afterMessageCount: number;
+} & (
+  | { readonly kind: "tool_start"; readonly name: string }
+  | {
+      readonly kind: "tool_result";
+      readonly name: string;
+      readonly status: "completed" | "failed";
+      readonly output?: string;
+    }
+  | { readonly kind: "todo_list"; readonly steps: ReadonlyArray<OrchestrationV2PlanStep> }
+);
+
 export interface ProviderAdapterV2ThreadSnapshot {
   readonly providerThread: OrchestrationV2ProviderThread;
   readonly messages: ReadonlyArray<OrchestrationV2ConversationMessage>;
   /** Ids in `messages` that hold the agent's reasoning, not its reply. */
   readonly reasoningMessageIds?: ReadonlyArray<OrchestrationV2ConversationMessage["id"]>;
+  readonly historicalActivity?: {
+    readonly nativeSessionId: string;
+    readonly items: ReadonlyArray<ProviderAdapterV2HistoricalActivity>;
+  };
   readonly runtimeRequests: ReadonlyArray<OrchestrationV2RuntimeRequest>;
   readonly providerPayload?: unknown;
 }

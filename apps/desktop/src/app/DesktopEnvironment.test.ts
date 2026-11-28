@@ -57,6 +57,13 @@ describe("DesktopEnvironment", () => {
         environment.clientAssetsDir,
         "/install/resources/server.asar/apps/server/dist/client",
       );
+      assert.equal(environment.baseDir, "/Users/alice/.t3-ohmp");
+      assert.equal(environment.stateDir, "/Users/alice/.t3-ohmp/userdata");
+      assert.equal(environment.appUserModelId, "io.github.zebwithb.t3codeohmp");
+      assert.equal(environment.displayName, "T3 Code OHMP");
+      assert.match(environment.appDataDirectory, /\/t3-code-ohmp$/);
+      const custom = yield* makeEnvironment({ platform: "win32", isPackaged: true }, { T3CODE_HOME: "/private/fork" });
+      assert.equal(custom.stateDir, "/private/fork/userdata");
     }),
   );
 

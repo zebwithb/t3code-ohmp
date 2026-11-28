@@ -199,7 +199,7 @@ it.effect("routes shared-runtime events only to their owning root run", () =>
   }),
 );
 
-it("routes only enrolled workflow members after the root turn ends", () => {
+it("routes only enrolled workflow members and owned OHMP native subagents after the root turn ends", () => {
   const threadId = ThreadId.make("thread:late-child");
   const rootProviderTurnId = ProviderTurnId.make("provider-turn:late-child");
   const identity: RunExecutionService.ProviderEventRouteIdentity = {
@@ -208,22 +208,19 @@ it("routes only enrolled workflow members after the root turn ends", () => {
     attemptId: RunAttemptId.make("attempt:late-child"),
     providerThreadId: ProviderThreadId.make("provider-thread:late-child"),
   };
-  const childCreated = (
-    childThreadId: ThreadId,
-    parentThreadId = threadId,
-  ): ProviderAdapter.ProviderAdapterV2Event =>
-    ({
-      type: "app_thread.created",
-      driver,
-      appThread: {
-        id: childThreadId,
-        lineage: {
-          parentThreadId,
-          relationshipToParent: "subagent",
-          rootThreadId: threadId,
-        },
+  type AppThreadCreated = Extract<ProviderAdapter.ProviderAdapterV2Event, { type: "app_thread.created" }>;
+  const childCreated = (childThreadId: ThreadId, parentThreadId = threadId): AppThreadCreated => ({
+    type: "app_thread.created",
+    driver,
+    appThread: {
+      id: childThreadId,
+      lineage: {
+        parentThreadId,
+        relationshipToParent: "subagent",
+        rootThreadId: threadId,
       },
-    }) as ProviderAdapter.ProviderAdapterV2Event;
+    } as OrchestrationV2AppThread,
+  });
   const earlyChild = ThreadId.make("thread:late-child:early");
   const lateChild = ThreadId.make("thread:late-child:late");
 
@@ -271,6 +268,32 @@ it("routes only enrolled workflow members after the root turn ends", () => {
   const memberId = ThreadId.make("thread:late-child:workflow-member");
   assert.isFalse(
     RunExecutionService.routeProviderEvent(childCreated(memberId, earlyChild), identity, ended)[0],
+  );
+  const nested = ThreadId.make("thread:late-child:ohmp-nested");
+  const nativeCreate = {
+    ...childCreated(nested, earlyChild),
+    subagentOwnerTurnId: rootProviderTurnId,
+  };
+  const [nestedAccepted, afterNested] = RunExecutionService.routeProviderEvent(
+    nativeCreate,
+    identity,
+    ended,
+  );
+  assert.isTrue(nestedAccepted);
+  assert.isTrue(afterNested.ownedThreadIds.has(nested));
+  assert.isFalse(
+    RunExecutionService.routeProviderEvent(
+      { ...nativeCreate, subagentOwnerTurnId: ProviderTurnId.make("provider-turn:foreign") },
+      identity,
+      ended,
+    )[0],
+  );
+  assert.isFalse(
+    RunExecutionService.routeProviderEvent(
+      { ...childCreated(lateChild), subagentOwnerTurnId: rootProviderTurnId },
+      identity,
+      ended,
+    )[0],
   );
   const coordinator: OrchestrationV2Subagent = {
     id: NodeId.make("node:late-child:workflow"),

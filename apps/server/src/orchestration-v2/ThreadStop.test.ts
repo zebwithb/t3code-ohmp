@@ -1470,6 +1470,105 @@ it.effect("thread.stop marks a turn it cannot interrupt so a late agent watch is
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("OHMP native subagents route runless Stop to the recorded provider thread only", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const sql = yield* SqlClient.SqlClient;
+    const threadId = ThreadId.make("thread:ohmp-native-child-stop");
+    yield* createWatchingThread(threadId, 20);
+    yield* send(threadId, "owner", "start_immediately");
+    yield* delegate(threadId, "native-child-fixture");
+    const before = yield* orchestrator.getThreadProjection(threadId);
+    const run = before.runs[0]!;
+    const now = yield* DateTime.now;
+    const driver = ProviderDriverKind.make("acpRegistry");
+    const providerInstanceId = ProviderInstanceId.make("acpRegistry_ohmp");
+    const providerSessionId = ProviderSessionId.make("session:ohmp-native-stop");
+    const providerThread = before.providerThreads.find((row) => row.id === run.providerThreadId)!;
+    const nativeTaskRef = {
+      driver,
+      nativeId: "omp:child:00000000-0000-4000-8000-000000000001",
+      strength: "strong" as const,
+    };
+    const subagent = {
+      ...before.subagents[0]!,
+      runId: null,
+      origin: "provider_native" as const,
+      driver,
+      providerInstanceId,
+      nativeTaskRef,
+      nativeStop: "omp-acp-v1" as const,
+      status: "running" as const,
+      startedAt: now,
+    };
+    yield* projections.apply({
+      id: EventId.make("event:ohmp-native-stop:provider-thread"),
+      type: "provider-thread.updated",
+      threadId,
+      occurredAt: now,
+      payload: { ...providerThread, appThreadId: threadId, driver, providerInstanceId, providerSessionId },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:ohmp-native-stop:node"),
+      type: "node.updated",
+      threadId,
+      nodeId: subagent.id,
+      occurredAt: now,
+      payload: {
+        ...before.nodes.find((node) => node.id === run.rootNodeId)!,
+        id: subagent.id,
+        runId: null,
+        kind: "subagent",
+        status: "running",
+        countsForRun: false,
+        nativeItemRef: nativeTaskRef,
+        providerThreadId: providerThread.id,
+        providerTurnId: null,
+      },
+    });
+    yield* projections.apply({
+      id: EventId.make("event:ohmp-native-stop:agent"),
+      type: "subagent.updated",
+      threadId,
+      nodeId: subagent.id,
+      occurredAt: now,
+      payload: subagent,
+    });
+    const stateBefore = yield* threadState(threadId);
+    const command = {
+      type: "subagent.stop",
+      commandId: CommandId.make("ohmp-stop-native-child"),
+      threadId,
+      runId: null,
+      subagentId: subagent.id,
+    } as const;
+    yield* orchestrator.dispatch(command);
+    const effects = yield* sql<{ payload_json: string }>`
+      SELECT payload_json FROM orchestration_v2_effect_outbox WHERE command_id = ${command.commandId}
+    `;
+    assert.deepEqual(effects.map((row) => JSON.parse(row.payload_json)), [
+      {
+        type: "provider-subagent.stop",
+        providerSessionId,
+        providerThreadId: providerThread.id,
+        nativeTaskId: nativeTaskRef.nativeId,
+      },
+    ]);
+    assert.deepEqual(yield* threadState(threadId), stateBefore);
+    assert.equal(
+      (yield* orchestrator.getThreadProjection(threadId)).subagents.find((row) => row.id === subagent.id)?.status,
+      "running",
+    );
+    const wrongRun = yield* Effect.exit(orchestrator.dispatch({
+      ...command,
+      commandId: CommandId.make("ohmp-stop-wrong-run"),
+      runId: run.id,
+    }));
+    assert.isTrue(Exit.isFailure(wrongRun));
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect.each(["missing session", "completed", "failed", "cancelled"] as const)(
   "a native child Stop only settles a confirmed %s outcome and preserves its owner and sibling",
   (providerState) =>

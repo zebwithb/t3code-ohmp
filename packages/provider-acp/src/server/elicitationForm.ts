@@ -264,11 +264,23 @@ export function parseElicitationForm(
     if (folded.has(id)) continue;
     const field = fields.get(id);
     const kind = field?.kind;
+    const title = text(property.title);
+    const description = text(property.description);
+    const initialAnswer =
+      kind === "text" && typeof property.default === "string"
+        ? property.default
+        : kind === "number" && typeof property.default === "number"
+          ? String(property.default)
+          : undefined;
     questions.push({
       id,
-      header: text(property.title) ?? `Question ${questions.length + 1}`,
-      question: text(property.description) ?? message,
+      header:
+        title ??
+        (parsedFields.length === 1 && description !== undefined ? text(message) : undefined) ??
+        `Question ${questions.length + 1}`,
+      question: description ?? message,
       options,
+      ...(initialAnswer === undefined ? {} : { initialAnswer }),
       ...(kind === "text" ||
       kind === "number" ||
       companions.has(id) ||

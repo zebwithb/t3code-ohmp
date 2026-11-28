@@ -155,6 +155,12 @@ function capCheckpointItemFiles(item: OrchestrationV2TurnItem): OrchestrationV2T
   return item.type === "checkpoint" ? capCheckpointFiles(item) : item;
 }
 
+function commandImageMarkers(outputImages: Extract<OrchestrationV2TurnItem, { type: "command_execution" }>["outputImages"]) {
+  return outputImages === undefined
+    ? {}
+    : { outputImages: outputImages.map(({ type, mimeType }) => ({ type, mimeType })) };
+}
+
 export function projectTurnItemForWire(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
     case "checkpoint":
@@ -164,13 +170,14 @@ export function projectTurnItemForWire(item: OrchestrationV2TurnItem): Orchestra
       return projected;
     }
     case "command_execution": {
-      const { output, ...projected } = item;
+      const { output, outputImages, ...projected } = item;
       // A successful search can print "ENOENT" or "exit code 2", so output text
       // decides only when the provider reported no exit code.
       const failed = commandIndicatesFailure(item);
       return {
         ...projected,
         ...(failed ? { outputIndicatesFailure: true } : {}),
+        ...commandImageMarkers(outputImages),
         ...(output?.trim() ? { outputOmitted: true } : {}),
       };
     }
@@ -254,12 +261,15 @@ function boundToolOutput(output: unknown): unknown {
 
 export function projectTurnItemForDetail(item: OrchestrationV2TurnItem): OrchestrationV2TurnItem {
   switch (item.type) {
-    case "command_execution":
+    case "command_execution": {
+      const { outputImages, ...rest } = item;
       return {
-        ...item,
+        ...rest,
         input: truncateDetail(item.input, MAX_ON_DEMAND_BYTES) ?? "",
         output: truncateDetail(item.output, MAX_ON_DEMAND_BYTES),
+        ...commandImageMarkers(outputImages),
       };
+    }
     case "dynamic_tool":
       return {
         ...item,

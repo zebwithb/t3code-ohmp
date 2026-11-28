@@ -1,6 +1,12 @@
 import { threadPullRequestKeyOf } from "@t3tools/client-runtime/thread-pull-requests";
 import { filterComposerPullRequestMatches } from "@t3tools/shared/composerPullRequestMatches";
-import { EnvironmentId, MessageId, ThreadId, type AssistantCitation } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  MessageId,
+  ProviderDriverKind,
+  ThreadId,
+  type AssistantCitation,
+} from "@t3tools/contracts";
 import {
   collectAssistantCitations,
   expandAssistantCitationsForProvider,
@@ -611,17 +617,32 @@ describe("extendReplacementRangeForTrailingSpace", () => {
   });
 });
 
-describe("side chat slash commands", () => {
-  it("are not offered after the start of a message", () => {
-    const items = (["side", "btw", "clear", "model"] as const).map((command) => ({
+describe("slash command picker position", () => {
+  const items = [
+    ...(["side", "btw", "clear", "model"] as const).map((command) => ({
       id: `slash:${command}`,
       type: "slash-command" as const,
       command,
       label: `/${command}`,
       description: "",
-    }));
-    expect(slashCommandItemsForPromptPosition(items, false).map((item) => item.id)).toEqual([
-      "slash:model",
+    })),
+    {
+      id: "provider-slash-command:acpRegistry:export",
+      type: "provider-slash-command",
+      provider: ProviderDriverKind.make("acpRegistry"),
+      command: { name: "export" },
+      label: "/export",
+      description: "Export session to HTML file",
+    },
+  ] satisfies Parameters<typeof slashCommandItemsForPromptPosition>[0];
+
+  it.each(["", " \t", "\n  "])("offers commands after a whitespace-only prefix %j", (prefix) => {
+    expect(slashCommandItemsForPromptPosition(items, prefix)).toEqual(items);
+  });
+
+  it("hides start-only commands after text", () => {
+    expect(slashCommandItemsForPromptPosition(items, "Explain this ")).toEqual([
+      items.find((item) => item.id === "slash:model"),
     ]);
   });
 });

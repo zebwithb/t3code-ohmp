@@ -2,6 +2,8 @@ import * as DateTime from "effect/DateTime";
 import { msg } from "gt-react";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { resolveUserMessagePresentation } from "@t3tools/client-runtime/user-message";
+import { turnItemOutputImages } from "@t3tools/client-runtime/work-log/item-detail";
+import type { AssetResource } from "@t3tools/contracts";
 import {
   isLiveSubagentTurnItem,
   waitingOnSubagentsLabel,
@@ -606,6 +608,7 @@ type MessagesTimelineRowContent =
       id: string;
       createdAt: string;
       images: ReadonlyArray<ViewedImage>;
+      outputImages?: ReadonlyArray<Extract<AssetResource, { _tag: "tool-output-image" }>>;
     }
   | {
       kind: "turn-fold";
@@ -733,9 +736,17 @@ function viewedImagesRows(
   groupedEntries: ReadonlyArray<WorkLogEntry>,
 ): Array<Extract<MessagesTimelineRow, { kind: "viewed-images" }>> {
   const images = workEntriesViewedImages(groupedEntries);
-  return images.length === 0
-    ? []
-    : [{ kind: "viewed-images", id: `${groupId}:viewed-images`, createdAt, images }];
+  let outputImages: Extract<AssetResource, { _tag: "tool-output-image" }>[] | undefined;
+  for (const { projectedItem } of groupedEntries) {
+    const item = projectedItem?.item;
+    if (item?.type === "command_execution" && item.outputImages?.length) {
+      (outputImages ??= []).push(...turnItemOutputImages(item));
+    }
+  }
+  return images.length || outputImages
+    ? [{ kind: "viewed-images", id: `${groupId}:viewed-images`, createdAt, images,
+        ...(outputImages ? { outputImages } : {}) }]
+    : [];
 }
 
 export function resolveAssistantMessageCopyState({
@@ -1996,6 +2007,14 @@ export function deriveMessagesTimelineRows(
     }
 
     if (collapsedEntryIds.has(timelineEntry.id)) {
+      // User-directed command output is a result, not an implementation detail of the turn.
+      if (timelineEntry.kind === "work" && !collapsedSupersededEntryIds.has(timelineEntry.id)) {
+        const item = timelineEntry.entry.projectedItem?.item;
+        if (item?.type === "command_execution" && item.outputImages?.length) {
+          nextRows.push({ kind: "viewed-images", id: `result-images:${timelineEntry.id}`,
+            createdAt: timelineEntry.createdAt, images: [], outputImages: turnItemOutputImages(item) });
+        }
+      }
       continue;
     }
 
@@ -2092,6 +2111,10 @@ export function deriveMessagesTimelineRows(
           groupedEntries: [timelineEntry.entry],
           isExpandedToolGroup: false,
         });
+        if (timelineEntry.entry.projectedItem?.item.type === "command_execution" &&
+            timelineEntry.entry.projectedItem.item.outputImages?.length) {
+          nextRows.push(...viewedImagesRows(workGroupId(timelineEntry.id), timelineEntry.createdAt, [timelineEntry.entry]));
+        }
         continue;
       }
       const groupedEntries = [timelineEntry.entry];
@@ -2853,6 +2876,12 @@ function isRowUnchanged(a: MessagesTimelineRow, b: MessagesTimelineRow): boolean
       const bv = b as typeof a;
       return (
         a.createdAt === bv.createdAt &&
+        a.outputImages?.length === bv.outputImages?.length &&
+        (a.outputImages?.every((resource, i) => {
+          const other = bv.outputImages?.[i];
+          return resource.threadId === other?.threadId && resource.itemId === other.itemId &&
+            resource.index === other.index;
+        }) ?? true) &&
         a.images.length === bv.images.length &&
         a.images.every(
           (image, index) =>

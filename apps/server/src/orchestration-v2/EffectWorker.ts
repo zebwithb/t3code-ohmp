@@ -284,6 +284,52 @@ export const layerExecutor: Layer.Layer<
                   }),
               ),
             );
+          case "provider-subagent.stop": {
+            const request = effect.request;
+            return Effect.gen(function* () {
+              const { providerThreads } = yield* projectionStore.getThreadRecords(
+                effect.threadId,
+                ["providerThreads"],
+                { providerThreadIds: [request.providerThreadId] },
+              );
+              const providerThread = providerThreads.find(
+                (candidate) => candidate.id === request.providerThreadId,
+              );
+              const session = Option.getOrUndefined(
+                yield* providerSessions.get(request.providerSessionId),
+              );
+              if (
+                providerThread?.providerSessionId !== request.providerSessionId ||
+                providerThread.appThreadId !== effect.threadId ||
+                providerThread.driver !== "acpRegistry" ||
+                session?.stopSubagent === undefined ||
+                session.instanceId !== providerThread.providerInstanceId
+              ) {
+                return yield* new OrchestrationEffectExecutionError({
+                  effectId: effect.id,
+                  effectType: request.type,
+                  cause: "No live owning session for native subagent.",
+                });
+              }
+              // Only the provider's independent terminal notification changes the row's status.
+              yield* session.stopSubagent({
+                providerThread,
+                nativeTaskId: request.nativeTaskId,
+                requestedAt: DateTime.makeUnsafe(effect.createdAt),
+              });
+            }).pipe(
+              Effect.mapError(
+                (cause) =>
+                  isOrchestrationEffectExecutionError(cause)
+                    ? cause
+                    : new OrchestrationEffectExecutionError({
+                        effectId: effect.id,
+                        effectType: request.type,
+                        cause,
+                      }),
+              ),
+            );
+          }
           case "provider-turn.interrupt": {
             const request = effect.request;
             return providerTurnControl

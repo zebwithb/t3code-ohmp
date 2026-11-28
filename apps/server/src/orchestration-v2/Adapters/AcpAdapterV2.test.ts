@@ -68,6 +68,7 @@ import type * as EffectAcpSchema from "effect-acp/compat";
 
 import { writeFakeCli } from "@t3tools/provider-testing/fakeCli";
 import * as TestProviderHost from "@t3tools/provider-testing/TestProviderHost";
+import { makeProviderReplayGate } from "@t3tools/provider-testing/replayGate";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ProviderHost from "@t3tools/provider-core/server/ProviderHost";
 import * as AcpSessionRuntime from "@t3tools/provider-acp/server/AcpSessionRuntime";
@@ -2686,6 +2687,220 @@ describe("AcpAdapterV2", () => {
     }).pipe(Effect.provide(layerTest));
   });
 
+  it.live.each(["negotiated", "unsupported version", "other provider"] as const)(
+    "OHMP native subagents: %s lifecycle and scoped cancellation",
+    (mode) =>
+      Effect.gen(function* () {
+        const fileSystem = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-omp-subagents-" });
+        const statusPath = path.join(directory, "status.json");
+        const driver = ProviderDriverKind.make("acpRegistry");
+        const root = "omp-root";
+        const a = "omp:child:00000000-0000-4000-8000-000000000001";
+        const b = "omp:child:00000000-0000-4000-8000-000000000002";
+        const nested = "omp:child:00000000-0000-4000-8000-000000000003";
+        const unknown = "omp:child:00000000-0000-4000-8000-000000000004";
+        const update = (childSessionId: string, parentSessionId: string, event: object, label?: string) => ({
+          type: "emit_inbound" as const,
+          ...(label === undefined ? {} : { label }),
+          frame: {
+            kind: "notification",
+            method: "_omp/subagent/update",
+            params: { version: 1, sessionId: root, parentSessionId, childSessionId, ...event },
+          },
+        });
+        const start = { kind: "started", title: "First child", model: "worker-model" };
+        const activity = { kind: "activity", itemId: "shared-call", label: "read", status: "running" };
+        const finish = { kind: "finished", status: "completed", result: "Public result" };
+        const request = (method: string, params: unknown = "<any>") => ({
+          type: "expect_outbound" as const,
+          frame: { kind: "request", method, params },
+        });
+        const response = (method: string, result: unknown) => ({
+          type: "emit_inbound" as const,
+          frame: { kind: "response", method, result },
+        });
+        const negotiated = mode === "negotiated";
+        const transcript = yield* decodeAcpReplayTranscript(
+          {
+            provider: driver,
+            protocol: "acp.ndjson-jsonrpc",
+            version: "1",
+            scenario: "ohmp-native-subagents",
+            entries: [
+              request("initialize"),
+              response("initialize", {
+                protocolVersion: 1,
+                agentCapabilities: {
+                  _meta: { "omp.nativeSubagents": { version: mode === "unsupported version" ? 2 : 1 } },
+                },
+              }),
+              request("session/new"),
+              response("session/new", { sessionId: root }),
+              request("session/prompt"),
+              update(a, root, start),
+              update(a, root, { ...start, title: "Duplicate" }),
+              update(b, root, { ...start, title: "Sibling" }),
+              update(nested, a, { ...start, title: "Nested" }),
+              update(unknown, "foreign-parent", start),
+              update(unknown, root, { ...start, sessionId: "foreign-session" }),
+              update("invalid-child-id", root, start),
+              update(nested, b, { ...finish, result: "Wrong parent" }),
+              update(a, root, activity),
+              update(a, root, activity),
+              update(nested, a, { ...activity, label: "bash", rawInput: "private tool contents" }),
+              update(nested, a, { ...activity, label: "grep" }),
+              response("session/prompt", { stopReason: "end_turn" }),
+              ...(negotiated
+                ? [
+                    request("_omp/subagent/cancel", { version: 1, sessionId: root, childSessionId: nested }),
+                    response("_omp/subagent/cancel", { accepted: true }),
+                    update(nested, a, { ...activity, label: "grep", status: "completed" }, "after-ack"),
+                    update(nested, a, { kind: "finished", status: "cancelled", result: null }),
+                    update(nested, a, { ...finish, result: "Duplicate finish" }),
+                    update(nested, a, { ...activity, itemId: "late", label: "late" }),
+                    update(nested, a, { ...start, title: "Duplicate restart" }),
+                    update(a, root, finish),
+                    update(b, root, { ...finish, status: "failed", result: "Sibling error" }),
+                    request("session/prompt"),
+                    response("session/prompt", { stopReason: "end_turn" }),
+                  ]
+                : []),
+            ],
+          },
+          driver,
+        );
+        const replayGate = makeProviderReplayGate(["after-ack"]);
+        const protocol = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+        const makeRuntime = makeAcpReplayRuntime({
+          transcript,
+          statusPath,
+          fileSystem,
+          scriptPath: yield* bundledReplayAgentPath,
+          childProcessSpawner: yield* ChildProcessSpawner.ChildProcessSpawner,
+          replayGate,
+        });
+        const instanceId = ProviderInstanceId.make("ohmp-native-subagents-test");
+        const adapter = yield* makeAcpRegistryAdapterV2({
+          instanceId,
+          settings: mode === "other provider" ? DROID_SETTINGS : OMP_SETTINGS,
+          selfInvocation: yield* resolveSelfInvocation(),
+          environment: {},
+          makeRuntime: (input) =>
+            makeRuntime({
+              ...input,
+              protocolLogging: {
+                logIncoming: false,
+                logOutgoing: true,
+                logger: (event) => Queue.offer(protocol, event).pipe(Effect.asVoid),
+              },
+            }),
+        }).pipe(
+          Effect.provide(
+            Layer.mock(AcpRegistryCatalog)({ resolve: () => Effect.die("runtime is injected") }),
+          ),
+        );
+        const threadId = ThreadId.make("ohmp-native-subagents-thread");
+        const modelSelection = { instanceId, model: "default" };
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          cwd: directory,
+          runtimeMode: "full-access",
+          interactionMode: "default",
+        });
+        const runtime = yield* adapter.openSession({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+          providerSessionId: ProviderSessionId.make("ohmp-native-subagents-session"),
+        });
+        const providerThread = yield* runtime.ensureThread({ threadId, modelSelection, runtimePolicy });
+        const turn = makeTurnInput({ threadId, providerThread, instanceId, runtimePolicy, now: yield* DateTime.now });
+        const readTurn = runtime.events.pipe(
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runCollect,
+        );
+        yield* runtime.startTurn(turn);
+        const first = yield* readTurn;
+        const outgoing = yield* Queue.takeAll(protocol);
+        const initialize = outgoing.find((event) => rawProtocolMethod(event) === "initialize");
+        assert.isDefined(initialize);
+        const meta = Reflect.get(
+          Object(rawProtocolRequestParam(initialize!, "clientCapabilities")),
+          "_meta",
+        );
+        assert.deepEqual(meta?.["omp.nativeSubagents"], mode === "other provider" ? undefined : { version: 1 });
+        const starts = first.flatMap((event) =>
+          event.type === "subagent.updated" && event.subagent.progress === undefined
+            ? [event.subagent]
+            : [],
+        );
+        const stop = runtime.stopSubagent;
+        if (!negotiated) {
+          assert.deepEqual(starts, []);
+          if (mode === "unsupported version") {
+            assert.isDefined(stop);
+            assert.isTrue(Exit.isFailure(yield* Effect.exit(stop!({ providerThread, nativeTaskId: a }))));
+          } else {
+            assert.isUndefined(stop);
+          }
+          yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+          return;
+        }
+        assert.deepEqual(starts.map((agent) => agent.nativeTaskRef?.nativeId), [a, b, nested]);
+        const [parent, sibling, child] = starts;
+        assert.exists(parent?.childThreadId);
+        assert.exists(sibling?.childThreadId);
+        assert.exists(child?.childThreadId);
+        assert.equal(child?.threadId, parent?.childThreadId);
+        assert.isNull(child?.runId);
+        assert.equal(child?.title, "Nested");
+        assert.equal(parent?.title, "First child");
+        assert.equal(parent?.model, "worker-model");
+        assert.deepEqual(
+          first.flatMap((event) => event.type === "app_thread.created"
+            ? [[event.appThread.id, event.appThread.lineage.parentThreadId]]
+            : []),
+          [[parent?.childThreadId, threadId], [sibling?.childThreadId, threadId], [child?.childThreadId, parent?.childThreadId]],
+        );
+        assert.deepEqual(
+          first.flatMap((event) => event.type === "turn_item.updated" && event.turnItem.type === "dynamic_tool"
+            ? [[event.turnItem.threadId, event.turnItem.toolName, event.turnItem.input, event.turnItem.output]]
+            : []),
+          [[parent?.childThreadId, "read", null, null], [child?.childThreadId, "grep", null, null]],
+        );
+        assert.isFalse(first.some((event) => event.type === "message.updated" &&
+          (event.message.threadId === parent?.childThreadId || event.message.threadId === child?.childThreadId)));
+        const parentThread = first.find(
+          (event) => event.type === "provider_thread.updated" && event.providerThread.id === parent?.providerThreadId,
+        );
+        if (parentThread?.type !== "provider_thread.updated" || stop === undefined)
+          return yield* Effect.die("No provider thread or scoped stop for nested child");
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(stop({ providerThread, nativeTaskId: nested }))));
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(stop({ providerThread, nativeTaskId: unknown }))));
+        yield* stop({ providerThread: parentThread.providerThread, nativeTaskId: nested });
+        assert.isTrue(yield* (runtime.hasPendingBackgroundWork ?? Effect.succeed(false)));
+        assert.isTrue(replayGate.release("after-ack"));
+        yield* runtime.startTurn(makeTurnInput({
+          threadId, providerThread, instanceId, runtimePolicy, now: yield* DateTime.now, ordinal: 2,
+        }));
+        const rest = yield* readTurn;
+        assert.deepEqual(
+          rest.flatMap((event) => event.type === "subagent.updated"
+            ? [[event.subagent.id, event.subagent.threadId, event.subagent.runId, event.subagent.status, event.subagent.result]]
+            : []),
+          [
+            [child?.id, parent?.childThreadId, null, "cancelled", null],
+            [parent?.id, threadId, turn.runId, "completed", "Public result"],
+            [sibling?.id, threadId, turn.runId, "failed", "Sibling error"],
+          ],
+        );
+        assert.isTrue(Exit.isFailure(yield* Effect.exit(stop({ providerThread, nativeTaskId: a }))));
+        assert.isFalse(yield* (runtime.hasPendingBackgroundWork ?? Effect.succeed(true)));
+        yield* makeAcpReplayCompletenessAssertion(fileSystem, statusPath, transcript);
+      }).pipe(Effect.provide(layerTest)),
+  );
+
   it.live.each(["failed", "recovered", "cancelled"] as const)(
     "projects Mistral retry notices and their %s outcome",
     (outcome) =>
@@ -4268,6 +4483,269 @@ describe("AcpAdapterV2", () => {
         first[4]!.id,
         "the same session plan must be replaced, not duplicated",
       );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.live.each([true, false])("scopes dated OHMP activity to explicit loads (OHMP: %s)", (isOhmp) =>
+    Effect.gen(function* () {
+      const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+      const selfInvocation = yield* resolveSelfInvocation();
+      const scriptPath = yield* bundledReplayAgentPath;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const directory = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-ohmp-dated-history-",
+      });
+      const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
+      type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+      let sessionUpdateHandler: Parameters<RuntimeService["handleSessionUpdate"]>[0] | undefined;
+      const recordedAt = "2022-09-01T12:34:00.000Z";
+      const mark = (entryId: string, callId: string, at = recordedAt) => ({
+        ohmpReplay: { version: 1, entryId, callId, recordedAt: at },
+      });
+      const start = (name: string, toolCallId: string, _meta?: ReturnType<typeof mark>) => ({
+        sessionUpdate: "tool_call" as const,
+        toolCallId,
+        title: "private argument in title",
+        name,
+        status: "pending" as const,
+        rawInput: { command: "must never execute", path: "agent://private" },
+        content: [
+          {
+            type: "content" as const,
+            content: { type: "text" as const, text: "$ must never execute" },
+          },
+        ],
+        ...(_meta === undefined ? {} : { _meta }),
+      });
+      const result = {
+        sessionUpdate: "tool_call_update" as const,
+        toolCallId: "todo-1",
+        status: "completed" as const,
+        _meta: mark("result", "todo-1"),
+        rawOutput: { secret: "raw output" },
+        content: [
+          { type: "content", content: { type: "text", text: "$ must never execute" } },
+          { type: "content", content: { type: "text", text: "public result" } },
+          {
+            type: "content",
+            content: {
+              type: "text",
+              text: "private output",
+              annotations: { audience: ["assistant"] },
+            },
+          },
+          { type: "terminal", terminalId: "never-read" },
+          { type: "content", content: { type: "image", data: "Zg==", mimeType: "image/png" } },
+        ],
+      };
+      const plan = {
+        sessionUpdate: "plan",
+        entries: [],
+        _meta: mark("result", "todo-1"),
+      };
+      const before = {
+        sessionUpdate: "user_message_chunk",
+        content: { type: "text", text: "before" },
+      };
+      const after = {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "after" },
+      };
+      const instanceId = ProviderInstanceId.make("acp-test-ohmp-dated-load");
+      const updates = [
+        { update: before },
+        {
+          sessionId: "wrong-session",
+          update: start("todo", "wrong", mark("wrong", "wrong")),
+        },
+        { update: start("todo", "legacy") },
+        {
+          update: { ...result, toolCallId: "legacy", _meta: mark("legacy-result", "legacy") },
+        },
+        {
+          update: start(
+            "todo",
+            "invalid-time",
+            mark("invalid", "invalid-time", "2022-02-30T00:00:00Z"),
+          ),
+        },
+        { update: start("write", "private", mark("private", "private")) },
+        {
+          update: {
+            ...result,
+            toolCallId: "private",
+            _meta: mark("private-result", "private"),
+          },
+        },
+        { update: start("todo", "todo-1", mark("start", "todo-1")) },
+        { update: result },
+        { update: result },
+        { update: { ...plan, _meta: mark("unmatched", "todo-1") } },
+        { update: plan },
+        { update: after },
+        { update: start("bash", "command", mark("command-start", "command")) },
+        {
+          update: {
+            ...result,
+            toolCallId: "command",
+            status: "failed",
+            _meta: mark("command-result", "command"),
+          },
+        },
+      ];
+      const driver = ProviderDriverKind.make("acpRegistry");
+      const transcript = yield* decodeAcpReplayTranscript(
+        {
+          provider: driver,
+          protocol: "acp.ndjson-jsonrpc",
+          version: "1",
+          scenario: "ohmp-dated-load",
+          entries: [
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "initialize", params: "<any>" },
+            },
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "initialize",
+                result: {
+                  protocolVersion: 1,
+                  agentCapabilities: { loadSession: true },
+                  authMethods: [],
+                },
+              },
+            },
+            {
+              type: "expect_outbound",
+              frame: { kind: "request", method: "session/load", params: "<any>" },
+            },
+            ...updates.map(({ sessionId, update }) => ({
+              type: "emit_inbound" as const,
+              frame: {
+                kind: "notification",
+                method: "session/update",
+                params: { sessionId: sessionId ?? "saved-session", update },
+              },
+            })),
+            {
+              type: "emit_inbound",
+              frame: { kind: "response", method: "session/load", result: {} },
+            },
+          ],
+        },
+        driver,
+      );
+      const makeRuntime = makeAcpReplayRuntime({
+        transcript,
+        statusPath: path.join(directory, "status.json"),
+        fileSystem,
+        scriptPath,
+        childProcessSpawner,
+      });
+      const adapter = yield* makeAcpRegistryAdapterV2({
+        instanceId,
+        selfInvocation,
+        settings: isOhmp ? OMP_SETTINGS : OPENCODE_SETTINGS,
+        environment: {},
+        makeRuntime: (input) =>
+          makeRuntime({
+            ...input,
+            protocolLogging: {
+              ...input.protocolLogging,
+              logIncoming: true,
+              logOutgoing: true,
+              logger: (event) => Queue.offer(protocolEvents, event).pipe(Effect.asVoid),
+            },
+          }).pipe(
+            Effect.map((runtime) => ({
+              ...runtime,
+              handleSessionUpdate: (handler) =>
+                Effect.sync(() => {
+                  sessionUpdateHandler = handler;
+                }).pipe(Effect.andThen(runtime.handleSessionUpdate(handler))),
+            })),
+          ),
+      }).pipe(
+        Effect.provide(
+          Layer.mock(AcpRegistryCatalog)({ resolve: () => Effect.die("runtime is injected") }),
+        ),
+      );
+      const threadId = ThreadId.make("thread-acp-ohmp-history");
+      const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        cwd: process.cwd(),
+      });
+      const modelSelection = { instanceId, model: "default" } as const;
+      const runtime = yield* adapter.openSession({
+        threadId,
+        providerSessionId: ProviderSessionId.make("provider-session-ohmp-history"),
+        modelSelection,
+        runtimePolicy,
+        initialNativeThreadId: "saved-session",
+      });
+      const providerThread = yield* runtime.ensureThread({
+        threadId,
+        modelSelection,
+        runtimePolicy,
+      });
+      const snapshot = yield* runtime.readThreadSnapshot({ providerThread });
+      assert.deepEqual(
+        snapshot.messages.map((message) => message.text),
+        ["before", "after"],
+      );
+      if (isOhmp) {
+        const base = { callId: "todo-1", recordedAt, afterMessageCount: 1 };
+        assert.deepEqual(snapshot.historicalActivity, {
+          nativeSessionId: "saved-session",
+          items: [
+            { ...base, entryId: "start", kind: "tool_start", name: "todo" },
+            {
+              ...base,
+              entryId: "result",
+              kind: "tool_result",
+              name: "todo",
+              status: "completed",
+              output: "public result",
+            },
+            { ...base, entryId: "result", kind: "todo_list", steps: [] },
+            {
+              entryId: "command-start",
+              callId: "command",
+              recordedAt,
+              afterMessageCount: 2,
+              kind: "tool_start",
+              name: "bash",
+            },
+            {
+              entryId: "command-result",
+              callId: "command",
+              recordedAt,
+              afterMessageCount: 2,
+              kind: "tool_result",
+              name: "bash",
+              status: "failed",
+              output: "public result",
+            },
+          ],
+        });
+        yield* sessionUpdateHandler!({
+          sessionId: "saved-session",
+          update: start("bash", "late", mark("late", "late")),
+        });
+        const reread = yield* runtime.readThreadSnapshot({ providerThread });
+        assert.deepEqual(reread.historicalActivity, snapshot.historicalActivity);
+      } else {
+        assert.isUndefined(snapshot.historicalActivity);
+      }
+      assert.deepEqual(snapshot.runtimeRequests, []);
+      const methods = yield* pollProtocolMethods(protocolEvents);
+      assert.include(methods, "session/load");
+      assert.notInclude(methods, "session/prompt");
+      assert.notInclude(methods, "terminal/output");
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
@@ -7763,25 +8241,25 @@ describe("AcpAdapterV2", () => {
       optionId: "allow-always",
     },
     {
-      label: "answers Always allow with allow-once when the agent offers no allow-always option",
+      label: "cancels a session approval when the agent offers only allow-once",
       options: [
         { optionId: "allow-once", name: "Allow once", kind: "allow_once" },
         { optionId: "reject-once", name: "Reject", kind: "reject_once" },
       ],
-      optionId: "allow-once",
+      optionId: undefined,
     },
     {
       label: "answers Always allow with the agent's option id unchanged when it has spaces",
       options: [
-        { optionId: " opaque-choice ", name: "Allow once", kind: "allow_once" },
+        { optionId: " opaque-choice ", name: "Always allow", kind: "allow_always" },
         { optionId: "reject-once", name: "Reject", kind: "reject_once" },
       ],
       optionId: " opaque-choice ",
     },
     {
-      label: "answers Always allow with a whitespace-only option id instead of cancelling",
+      label: "answers Always allow with the exact whitespace-only option id",
       options: [
-        { optionId: " ", name: "Allow once", kind: "allow_once" },
+        { optionId: " ", name: "Always allow", kind: "allow_always" },
         { optionId: "reject-once", name: "Reject", kind: "reject_once" },
       ],
       optionId: " ",
@@ -7895,7 +8373,10 @@ describe("AcpAdapterV2", () => {
         providerTurnId: pending.runtimeRequest.providerTurnId,
       });
       yield* Fiber.join(turnFiber);
-      assert.deepEqual(outcome, { outcome: "selected", optionId });
+      assert.deepEqual(
+        outcome,
+        optionId === undefined ? { outcome: "cancelled" } : { outcome: "selected", optionId },
+      );
     }).pipe(Effect.provide(layerTest)),
   );
 

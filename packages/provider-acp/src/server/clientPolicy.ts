@@ -1,5 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off
-import type { RuntimeMode } from "@t3tools/contracts";
+import type { ProviderApprovalDecision, RuntimeMode } from "@t3tools/contracts";
 import type * as EffectAcpSchema from "effect-acp/compat";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
@@ -13,6 +13,20 @@ export interface AcpRuntimePolicy {
 }
 
 export type AcpPermissionDisposition = "allow" | "ask" | "deny";
+
+const acpPermissionKinds = {
+  accept: "allow_once",
+  acceptForSession: "allow_always",
+  decline: "reject_once",
+} as const;
+
+export function acpPermissionOptionId(
+  request: EffectAcpSchema.RequestPermissionRequest,
+  decision: ProviderApprovalDecision,
+): string | undefined {
+  if (decision === "cancel" || decision === "acceptAlways") return undefined;
+  return request.options.find((option) => option.kind === acpPermissionKinds[decision])?.optionId;
+}
 
 export function unknownRecord(value: unknown): Record<string, unknown> | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)

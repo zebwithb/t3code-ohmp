@@ -12,6 +12,7 @@ import {
   acpClientExecuteDisposition,
   acpMcpToolApprovalElicitationDisposition,
   acpPermissionDisposition,
+  acpPermissionOptionId,
   makeAcpClientPolicyGrants,
   mergeAcpChangedPaths,
   type AcpRuntimePolicy,
@@ -31,6 +32,31 @@ function permissionRequest(
     },
   };
 }
+
+describe("acpPermissionOptionId", () => {
+  it("answers only an exact supported decision with the ID offered by the agent", () => {
+    const request: EffectAcpSchema.RequestPermissionRequest = {
+      ...permissionRequest("execute"),
+      options: [
+        { kind: "allow_once", optionId: " once ", name: "Allow once" },
+        { kind: "reject_once", optionId: "deny", name: "Reject" },
+      ],
+    };
+    assert.strictEqual(acpPermissionOptionId(request, "accept"), " once ");
+    assert.strictEqual(acpPermissionOptionId(request, "acceptForSession"), undefined);
+    assert.strictEqual(acpPermissionOptionId(request, "decline"), "deny");
+    assert.strictEqual(acpPermissionOptionId(request, "cancel"), undefined);
+    assert.strictEqual(acpPermissionOptionId(request, "acceptAlways"), undefined);
+
+    const persistentOnly: EffectAcpSchema.RequestPermissionRequest = {
+      ...request,
+      options: [{ kind: "allow_always", optionId: "always", name: "Always allow" }],
+    };
+    assert.strictEqual(acpPermissionOptionId(persistentOnly, "accept"), undefined);
+    assert.strictEqual(acpPermissionOptionId(persistentOnly, "acceptForSession"), "always");
+    assert.strictEqual(acpPermissionOptionId(persistentOnly, "decline"), undefined);
+  });
+});
 
 describe("acpPermissionDisposition", () => {
   const cwd = NodePath.resolve(process.cwd(), "acp-permission-workspace");

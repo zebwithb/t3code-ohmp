@@ -1,66 +1,83 @@
-import { type OrchestrationV2UserInputQuestion, TrimmedNonEmptyString } from "@t3tools/contracts";
 import type { AcpAdapterV2Flavor } from "@t3tools/provider-acp/server/adapter";
+import { parseElicitationForm } from "@t3tools/provider-acp/server/elicitationForm";
 import * as Schema from "effect/Schema";
 
 const isForm = Schema.is(
   Schema.Struct({ properties: Schema.Record(Schema.String, Schema.Unknown) }),
 );
 const choice = Schema.Struct({
-  const: TrimmedNonEmptyString,
-  title: TrimmedNonEmptyString,
-  description: Schema.optional(Schema.String),
+  const: Schema.String,
+  title: Schema.String,
 });
+const questionText = {
+  title: Schema.String,
+  description: Schema.optional(Schema.NullOr(Schema.String)),
+};
 const isQuestion = Schema.is(
-  Schema.Struct({
-    title: TrimmedNonEmptyString,
-    description: Schema.optional(Schema.String),
-    type: Schema.Literal("string"),
-    oneOf: Schema.Array(choice),
-  }),
+  Schema.Union([
+    Schema.Struct({
+      ...questionText,
+      type: Schema.Literal("string"),
+      oneOf: Schema.Array(choice),
+    }),
+    Schema.Struct({
+      ...questionText,
+      type: Schema.Literal("array"),
+      items: Schema.Struct({ anyOf: Schema.Array(choice) }),
+    }),
+  ]),
 );
 const isCompanion = Schema.is(
-  Schema.Struct({ type: Schema.Literal("string"), title: Schema.Literal("Other (type your own)") }),
+  Schema.Struct({
+    type: Schema.Literal("string"),
+    title: Schema.Literal("Other (type your own)"),
+    description: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
 );
+const companionSuffix = "__other";
+const questionId = /^q\d+$/;
 
-/** OMP askDialog pairs qN choices with qN__other and puts the question in title. */
+/** OMP puts the prompt in title and the short header in description. */
 export const extractOmpElicitationForm: NonNullable<
   AcpAdapterV2Flavor["extractElicitationForm"]
 > = (request) => {
   if (request.mode !== "form" || !isForm(request.requestedSchema)) return undefined;
   const { properties } = request.requestedSchema;
-  const questions: OrchestrationV2UserInputQuestion[] = [];
+  // All fields must match askDialog's layout before reinterpreting their display text.
   for (const [id, field] of Object.entries(properties)) {
-    if (!/^q\d+$/.test(id)) continue;
-    if (!isQuestion(field) || !isCompanion(properties[`${id}__other`])) return undefined;
-    const choices = field.oneOf;
-    if (choices.length === 0) return undefined;
-    questions.push({
-      id,
-      header: field.description?.trim() || `Question ${questions.length + 1}`,
-      question: field.title,
-      options: choices.map((option) => ({
-        label: option.title,
-        value: option.const,
-        description: option.description?.trim() || option.title,
-      })),
-    });
+    if (questionId.test(id)) {
+      if (!isQuestion(field) || !isCompanion(properties[id + companionSuffix])) return undefined;
+    } else if (
+      !id.endsWith(companionSuffix) ||
+      !questionId.test(id.slice(0, -companionSuffix.length)) ||
+      !isCompanion(field)
+    ) {
+      return undefined;
+    }
   }
-  // Do not hide unknown fields or partially reinterpret a different form.
-  if (questions.length === 0 || Object.keys(properties).length !== questions.length * 2)
-    return undefined;
+  const form = parseElicitationForm(request.requestedSchema, request.message);
+  if (!form?.questions.length) return undefined;
+
   return {
-    questions,
-    respond: (answers) => {
-      const content: Record<string, string> = {};
-      for (const question of questions) {
-        const answer = Object.hasOwn(answers, question.id) ? answers[question.id] : undefined;
-        if (answer === undefined) continue;
-        if (typeof answer !== "string" || !answer.trim()) return { action: "cancel" };
-        if (question.options.some((option) => option.value === answer))
-          content[question.id] = answer;
-        else content[`${question.id}__other`] = answer;
+    questions: form.questions.map((question, index) => {
+      const id = question.id;
+      const field = properties[id];
+      if (isQuestion(field)) {
+        return {
+          ...question,
+          header: field.description?.trim() || `Question ${index + 1}`,
+          question: field.title.trim() || request.message,
+        };
       }
-      return { action: "accept", content };
+      const main = properties[id.slice(0, -companionSuffix.length)];
+      if (isQuestion(main)) {
+        return { ...question, question: main.title.trim() || request.message };
+      }
+      return question;
+    }),
+    respond: (answers) => {
+      const content = form.content(answers);
+      return content === undefined ? { action: "cancel" } : { action: "accept", content };
     },
   };
 };

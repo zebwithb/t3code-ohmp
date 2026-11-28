@@ -1760,6 +1760,35 @@ describe("extractMcpToolCallIdentity", () => {
     }
   });
 
+  it.each(["html_render", "delegate_task", "orchestrator_capabilities"])(
+    "recovers OHMP programmatic MCP identity for %s when the title describes intent",
+    (tool) => {
+      const toolCall = toolCallFromUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "omp-1",
+        name: `mcp__t3_code_${tool}`,
+        title: "Use a T3 Code tool",
+        kind: "other",
+      });
+
+      expect(extractMcpToolCallIdentity(toolCall)).toEqual({ server: "t3-code", tool });
+    },
+  );
+
+  it.each(["html_render", "mcp__other_html_render", "mcp__t3_code_unknown"])(
+    "leaves unrelated or unregistered OHMP programmatic names unidentified (%s)",
+    (name) => {
+      const toolCall = toolCallFromUpdate({
+        sessionUpdate: "tool_call",
+        toolCallId: "omp-2",
+        name,
+        title: "Use a tool",
+      });
+
+      expect(extractMcpToolCallIdentity(toolCall)).toBeUndefined();
+    },
+  );
+
   it("unwraps T3 tool_call proxy invocations to the target tool and arguments", () => {
     const htmlArgs = { title: "Chart", html: "<p>hi</p>", height: 320 };
     expect(

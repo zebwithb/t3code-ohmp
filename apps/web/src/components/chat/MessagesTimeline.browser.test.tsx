@@ -2178,6 +2178,26 @@ describe("MessagesTimeline attachments", () => {
     );
   });
 
+  it("displays a user-directed command image without opening the work log", async () => {
+    stubbedAsset.url =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    onTestFinished(() => { stubbedAsset.url = ""; });
+    const command = work("render", {
+      label: "Run command",
+      tone: "tool",
+      itemType: "command_execution",
+      toolLifecycleStatus: "completed",
+      projectedItem: v2Item("command_execution", {
+        input: "render", outputImages: [{ type: "image", mimeType: "image/png" }],
+      }),
+    });
+    await using screen = await renderTimeline([command]);
+    await vi.waitFor(() => {
+      const image = screen.container.querySelector<HTMLImageElement>('[data-image-gallery] img');
+      expect(image?.naturalWidth).toBe(1);
+    });
+  });
+
   it("opens an image from an expanded tool row as a gallery of the turn's viewed images", async () => {
     stubbedAsset.url =
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";

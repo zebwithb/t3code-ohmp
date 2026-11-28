@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./ohmpWindows": {
+      "types": "./src/ohmpWindows.ts",
+      "import": "./src/ohmpWindows.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

@@ -15,9 +15,9 @@ type SlashSearchItem = Extract<
 /** Provider commands, `/side`, `/btw` and `/clear` work only at the message start. */
 export function slashCommandItemsForPromptPosition(
   items: ReadonlyArray<SlashSearchItem>,
-  isAtPromptStart: boolean,
+  promptBeforeTrigger: string,
 ): SlashSearchItem[] {
-  if (isAtPromptStart) {
+  if (promptBeforeTrigger.trim() === "") {
     return [...items];
   }
   return items.filter(

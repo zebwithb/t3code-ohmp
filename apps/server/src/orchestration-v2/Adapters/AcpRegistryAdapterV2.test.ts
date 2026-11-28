@@ -2949,6 +2949,300 @@ describe("AcpRegistryAdapterV2", () => {
     }).pipe(Effect.provide(layerTest), Effect.scoped),
   );
 
+  it.effect("resends ACP prompt context only after OHMP applies automatic compaction", () =>
+    Effect.gen(function* () {
+      const endCompaction = (params: Record<string, unknown>) => ({
+        type: "emit_inbound",
+        frame: {
+          kind: "notification",
+          method: "_omp/compaction/end",
+          params: {
+            sessionId: CLAUDE_ROOT_SESSION,
+            action: "context-full",
+            aborted: false,
+            ...params,
+          },
+        },
+      });
+      const afterPromptRequest = [
+        [],
+        [
+          endCompaction({ aborted: true }),
+          endCompaction({ skipped: true }),
+          endCompaction({ errorMessage: "Fixture compaction failure" }),
+          endCompaction({}),
+        ],
+        [endCompaction({ tokensBefore: 4200, willRetry: true })],
+        [],
+        [],
+      ];
+      const session = yield* openClaudeReplaySession(
+        [
+          claudeFrames.open[0],
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "initialize",
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: "omp", version: "19.2.1" },
+                agentCapabilities: { sessionCapabilities: { close: {} } },
+                authMethods: [],
+              },
+            },
+          },
+          ...claudeFrames.open.slice(2),
+          ...afterPromptRequest.flatMap((notifications) => [
+            claudeFrames.prompt(1)[0],
+            ...notifications,
+            {
+              type: "emit_inbound",
+              frame: {
+                kind: "response",
+                method: "session/prompt",
+                result: { stopReason: "end_turn" },
+              },
+            },
+          ]),
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        { source: "local", commandPath: "C:/bin/omp.exe" },
+      );
+      const note = "Fixture context note";
+      for (const [index, expected] of [true, false, false, true, false].entries()) {
+        yield* session.runtime.startTurn({
+          ...session.turnInput(index + 1),
+          appContext: [{ key: "mcp_app_fixture", text: note }],
+        });
+        assert.equal((yield* session.terminal).status, "completed");
+        let frame: { readonly method?: string; readonly params?: unknown };
+        do {
+          frame = (yield* Queue.take(session.outgoing)) as typeof frame;
+        } while (frame.method !== "session/prompt");
+        assert.equal(
+          JSON.stringify(frame.params).includes(note),
+          expected,
+          "prompt " + (index + 1),
+        );
+      }
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect("projects OHMP automatic compaction activity without false completions", () =>
+    Effect.gen(function* () {
+      const notice = (phase: "start" | "end", params: Record<string, unknown> = {}) => ({
+        type: "emit_inbound",
+        frame: {
+          kind: "notification",
+          method: `_omp/compaction/${phase}`,
+          params: { sessionId: CLAUDE_ROOT_SESSION, action: "context-full", ...params },
+        },
+      });
+      const start = notice("start", { reason: "threshold" });
+      const end = (params: Record<string, unknown> = {}) =>
+        notice("end", { aborted: false, willRetry: false, ...params });
+      const promptDone = {
+        type: "emit_inbound",
+        frame: {
+          kind: "response",
+          method: "session/prompt",
+          result: { stopReason: "end_turn" },
+        },
+      };
+      const session = yield* openClaudeReplaySession(
+        [
+          claudeFrames.open[0],
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "initialize",
+              result: {
+                protocolVersion: 1,
+                agentInfo: { name: "omp", version: "19.2.1" },
+                agentCapabilities: { sessionCapabilities: { close: {} } },
+                authMethods: [],
+              },
+            },
+          },
+          ...claudeFrames.open.slice(2),
+          claudeFrames.prompt(1)[0],
+          notice("start", { sessionId: "unrelated-session", reason: "threshold" }),
+          end({ sessionId: "unrelated-session", tokensBefore: 9000 }),
+          end({ tokensBefore: 8000 }),
+          start,
+          start,
+          end({ action: "remote", tokensBefore: 5000 }),
+          end({ tokensBefore: 4200, willRetry: true }),
+          end({ tokensBefore: 4200, willRetry: true }),
+          start,
+          end({ errorMessage: "Fixture failure" }),
+          start,
+          end({ aborted: true }),
+          start,
+          end({ skipped: true }),
+          start,
+          end(),
+          start,
+          promptDone,
+          claudeFrames.prompt(1)[0],
+          end({ tokensBefore: 4200 }),
+          promptDone,
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        { source: "local", commandPath: "C:/bin/omp.exe" },
+      );
+      const run = (ordinal: number) =>
+        Effect.gen(function* () {
+          yield* session.runtime.startTurn(session.turnInput(ordinal));
+          const events = yield* session.until((event) => event.type === "turn.terminal");
+          const terminal = events.at(-1);
+          assert.equal(terminal?.type === "turn.terminal" && terminal.status, "completed");
+          return events.flatMap((event) =>
+            event.type === "turn_item.updated" && event.turnItem.type === "compaction"
+              ? [event.turnItem]
+              : [],
+          );
+        });
+      const items = yield* run(1);
+      assert.deepEqual(
+        items.map((item) => [
+          item.status,
+          item.beforeTokenCount,
+          item.afterTokenCount,
+          item.summary,
+        ]),
+        [
+          ["running", undefined, undefined, undefined],
+          ["completed", 4200, undefined, undefined],
+          ["running", undefined, undefined, undefined],
+          ["failed", undefined, undefined, "Fixture failure"],
+          ["running", undefined, undefined, undefined],
+          ["cancelled", undefined, undefined, undefined],
+          ["running", undefined, undefined, undefined],
+          ["cancelled", undefined, undefined, undefined],
+          ["running", undefined, undefined, undefined],
+          ["interrupted", undefined, undefined, undefined],
+          ["running", undefined, undefined, undefined],
+          ["interrupted", undefined, undefined, undefined],
+        ],
+      );
+      assert.equal(new Set(items.map((item) => item.id)).size, 6);
+      for (const [index, item] of items.entries()) {
+        assert.equal(item.id, items[index - (index % 2)]?.id);
+        assert.equal(item.runId, session.turnInput(1).runId);
+        assert.equal(item.completedAt === null, index % 2 === 0);
+      }
+      assert.deepEqual(yield* run(2), []);
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
+  it.effect.each([
+    { scenario: "scoped", advertises: true, scope: "main_agent", legacy: true },
+    { scenario: "legacy", advertises: false, scope: undefined, legacy: true },
+    { scenario: "unadvertised sample", advertises: false, scope: "main_agent", legacy: true },
+    { scenario: "missing sample", advertises: true, scope: undefined, legacy: true },
+    { scenario: "wrong scope", advertises: true, scope: "session", legacy: true },
+    { scenario: "absent usage", advertises: false, scope: undefined, legacy: false },
+  ])("maps OHMP prompt usage for $scenario", ({ advertises, scope, legacy }) =>
+    Effect.gen(function* () {
+      const session = yield* openClaudeReplaySession(
+        [
+          ...claudeFrames.open.map((entry) =>
+            entry.frame.method === "initialize" && entry.type === "emit_inbound"
+              ? {
+                  ...entry,
+                  frame: {
+                    ...entry.frame,
+                    result: {
+                      protocolVersion: 1,
+                      agentCapabilities: {},
+                      authMethods: [],
+                      ...(advertises
+                        ? { _meta: { ompPromptUsage: { version: 1, scope: "main_agent" } } }
+                        : {}),
+                    },
+                  },
+                }
+              : entry,
+          ),
+          {
+            type: "expect_outbound",
+            frame: { kind: "request", method: "session/prompt", params: "<any>" },
+          },
+          {
+            type: "emit_inbound",
+            frame: {
+              kind: "response",
+              method: "session/prompt",
+              result: {
+                stopReason: "end_turn",
+                ...(legacy
+                  ? {
+                      usage: {
+                        totalTokens: 1252,
+                        inputTokens: 1001,
+                        outputTokens: 83,
+                        cachedReadTokens: 168,
+                      },
+                    }
+                  : {}),
+                ...(scope === undefined
+                  ? {}
+                  : {
+                      _meta: {
+                        ompPromptUsage: {
+                          scope,
+                          usage: {
+                            totalTokens: 292,
+                            inputTokens: 268,
+                            outputTokens: 24,
+                            cachedReadTokens: 51,
+                            cachedWriteTokens: 0,
+                          },
+                        },
+                      },
+                    }),
+              },
+            },
+          },
+          claudeFrames.closeRequest,
+          claudeFrames.closed,
+        ],
+        undefined,
+        false,
+        { source: "local", commandPath: "/opt/omp/bin/omp" },
+      );
+      yield* session.runtime.startTurn(session.turnInput(1)).pipe(Effect.forkScoped);
+      const events = yield* session.until((event) => event.type === "turn.terminal");
+      const completed = events.findLast(
+        (event) =>
+          event.type === "provider_turn.updated" && event.providerTurn.status === "completed",
+      );
+      assert.deepEqual(
+        completed?.type === "provider_turn.updated" ? completed.providerTurn.turnTokenUsage : null,
+        advertises && scope === "main_agent"
+          ? {
+              usageScope: "main_agent",
+              usageStatus: "complete",
+              hasSubagents: false,
+              inputTokens: 268,
+              outputTokens: 24,
+              cachedInputTokens: 51,
+              cacheCreationTokens: 0,
+            }
+          : { usageScope: "main_agent", usageStatus: "unavailable", hasSubagents: false },
+      );
+    }).pipe(Effect.provide(layerTest), Effect.scoped),
+  );
+
   it.effect("counts per-turn usage for a local glm command", () =>
     Effect.gen(function* () {
       const session = yield* openClaudeReplaySession(

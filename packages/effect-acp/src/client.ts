@@ -200,6 +200,7 @@ export class AcpClient extends Context.Service<
         AcpSchema.ReleaseTerminalResponse | void
       >,
     ) => Effect.Effect<void>;
+    readonly protocolGeneration: Effect.Effect<1 | 2 | undefined>;
     readonly handleSessionUpdate: (
       handler: (
         notification: AcpSchema.SessionNotification,
@@ -1101,6 +1102,7 @@ export const make = Effect.fn("effect-acp/AcpClient.make")(function* (
       request: transport.request,
       notify: transport.notify,
     },
+    protocolGeneration: Effect.sync(() => negotiatedProtocolGeneration),
     agent: {
       initialize: (payload) =>
         Effect.suspend(() => {

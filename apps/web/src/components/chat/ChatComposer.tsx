@@ -1260,6 +1260,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     emptyState: composerMenuEmptyState,
   } = useComposerMenuItems({
     composerTrigger,
+    prompt,
     environmentId,
     linkedEnvironments,
     gitCwd,

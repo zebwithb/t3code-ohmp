@@ -34,6 +34,7 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import { windowsSystem32Path } from "@t3tools/shared/windowsSystem";
 
 import { signalProcessGroup } from "@t3tools/provider-core/server/processGroup";
+import { hasOhmpReplayMarker } from "./ohmpReplayActivity.ts";
 import { appendAcpStderrTail, sanitizeAcpStderrExcerpt } from "./stderr.ts";
 import {
   collectSessionConfigOptionValues,
@@ -109,6 +110,7 @@ const spawnExtendsEnv = (spawn: AcpSpawnInput): boolean =>
   spawn.extendEnv ?? spawn.env === undefined;
 
 export interface AcpSessionRuntimeOptions {
+  readonly collectOhmpReplayActivity?: boolean;
   readonly spawn: AcpSpawnInput;
   readonly cwd: string;
   readonly resumeSessionId?: string;
@@ -1136,12 +1138,18 @@ export class AcpSessionRuntime extends Context.Service<
     readonly handleTerminalWaitForExit: EffectAcpClient.AcpClient["Service"]["handleTerminalWaitForExit"];
     readonly handleTerminalKill: EffectAcpClient.AcpClient["Service"]["handleTerminalKill"];
     readonly handleTerminalRelease: EffectAcpClient.AcpClient["Service"]["handleTerminalRelease"];
-    readonly handleSessionUpdate: EffectAcpClient.AcpClient["Service"]["handleSessionUpdate"];
+    readonly handleSessionUpdate: (
+      handler: (
+        notification: EffectAcpSchema.SessionNotification,
+        isExplicitLoadReplay?: boolean,
+      ) => Effect.Effect<void, EffectAcpErrors.AcpError>,
+    ) => Effect.Effect<void>;
     readonly handleElicitationComplete: EffectAcpClient.AcpClient["Service"]["handleElicitationComplete"];
     readonly handleUnknownExtRequest: EffectAcpClient.AcpClient["Service"]["handleUnknownExtRequest"];
     readonly handleUnknownExtNotification: EffectAcpClient.AcpClient["Service"]["handleUnknownExtNotification"];
     readonly handleExtRequest: EffectAcpClient.AcpClient["Service"]["handleExtRequest"];
     readonly handleExtNotification: EffectAcpClient.AcpClient["Service"]["handleExtNotification"];
+    readonly extensionRequest: EffectAcpClient.AcpClient["Service"]["raw"]["request"];
     /** Reads capabilities without authentication, session creation, or MCP startup. */
     readonly initialize: () => Effect.Effect<
       EffectAcpSchema.InitializeResponse,
@@ -1835,7 +1843,10 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
             }),
           );
         }
-        if (sessionUpdateIsReplay(notification)) {
+        if (
+          sessionUpdateIsReplay(notification) ||
+          (options.collectOhmpReplayActivity === true && hasOhmpReplayMarker(notification.update))
+        ) {
           return;
         }
         const startState = yield* Ref.get(startStateRef);
@@ -2692,12 +2703,31 @@ export const make = Effect.fn("AcpSessionRuntime.make")(function* (
     handleTerminalWaitForExit: acp.handleTerminalWaitForExit,
     handleTerminalKill: acp.handleTerminalKill,
     handleTerminalRelease: acp.handleTerminalRelease,
-    handleSessionUpdate: acp.handleSessionUpdate,
+    handleSessionUpdate:
+      options.collectOhmpReplayActivity === true
+        ? (handler) =>
+            acp.handleSessionUpdate((notification) =>
+              Effect.gen(function* () {
+                const gate = yield* Ref.get(sessionLoadGateRef);
+                // For ACP v2, loadSession uses session/resume on the wire.
+                const protocolGeneration = yield* acp.protocolGeneration;
+                return yield* handler(
+                  notification,
+                  protocolGeneration === 1 &&
+                    Option.isSome(gate) &&
+                    gate.value.active &&
+                    notification.sessionId === gate.value.sessionId,
+                );
+              }),
+            )
+        : acp.handleSessionUpdate,
     handleElicitationComplete: acp.handleElicitationComplete,
     handleUnknownExtRequest: acp.handleUnknownExtRequest,
     handleUnknownExtNotification: acp.handleUnknownExtNotification,
     handleExtRequest: acp.handleExtRequest,
     handleExtNotification: acp.handleExtNotification,
+    extensionRequest: (method, payload) =>
+      runLoggedRequest(method, payload, acp.raw.request(method, payload)),
     initialize: () => initialize,
     authenticate: (methodId) =>
       initialize.pipe(

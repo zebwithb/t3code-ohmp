@@ -40,6 +40,19 @@ function settingsWith(overrides: Partial<ServerSettings>): ServerSettings {
 }
 
 describe("deriveProviderInstanceConfigMap", () => {
+  it("discovers the bundled provider without changing settings or overriding a disabled instance", () => {
+    const commandPath = "C:\\Programs\\T3 Code OHMP\\resources\\ohmp\\omp.exe";
+    const id = ProviderInstanceId.make("acpRegistry_ohmp");
+    const clean = settingsWith({ providerInstances: {} });
+    expect(deriveProviderInstanceConfigMap(clean, commandPath)[id]).toMatchObject({
+      enabled: true, config: { source: "local", commandPath, commandArgs: ["acp"] },
+    });
+    expect(clean.providerInstances[id]).toBeUndefined();
+    const disabled = { driver: ProviderDriverKind.make("acpRegistry"), enabled: false };
+    const custom = settingsWith({ providerInstances: { [id]: disabled } });
+    expect(deriveProviderInstanceConfigMap(custom, commandPath)[id]).toBe(custom.providerInstances[id]);
+  });
+
   it("turns a machine-disabled instance on when a project enables it", () => {
     const settings = settingsWith({
       providerInstances: {

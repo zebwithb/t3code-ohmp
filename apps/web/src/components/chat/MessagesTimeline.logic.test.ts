@@ -2414,6 +2414,12 @@ describe("deriveMessagesTimelineRows", () => {
         read("read-missing", 3, "/repo/docs/missing.png", "failed"),
         read("read-sidebar-again", 4, "/repo/docs/sidebar.png"),
         read("read-topbar", 5, "/repo/docs/topbar.png"),
+        {
+          ...base("command-chart", 6),
+          type: "command_execution" as const,
+          input: "render",
+          outputImages: [{ type: "image" as const, mimeType: "image/png" as const }],
+        },
         settled
           ? {
               ...base("answer", 6),
@@ -2458,16 +2464,18 @@ describe("deriveMessagesTimelineRows", () => {
       });
       return rows.flatMap((row, index) =>
         row.kind === "viewed-images"
-          ? [{ after: rows[index - 1]?.kind, paths: row.images.map(({ path }) => path) }]
+          ? [{ after: rows[index - 1]?.kind, paths: row.images.map(({ path }) => path),
+              output: row.outputImages?.map(({ threadId, itemId, index }) => ({ threadId, itemId, index })) }]
           : [],
       );
     };
     const paths = ["/repo/docs/sidebar.png", "/repo/docs/topbar.png"];
 
-    expect(viewedImages(false)).toEqual([{ after: "work-live", paths }]);
-    // A settled turn's fold keeps hiding its work, images included, until it is opened.
-    expect(viewedImages(true)).toEqual([]);
-    expect(viewedImages(true, new Set([runId]))).toEqual([{ after: "work-toggle", paths }]);
+    const output = [{ threadId, itemId: "command-chart", index: 0 }];
+    expect(viewedImages(false)).toEqual([{ after: "work-live", paths, output }]);
+    // The turn fold hides files opened for inspection, but never a user-directed command result.
+    expect(viewedImages(true)).toEqual([{ after: "turn-fold", paths: [], output }]);
+    expect(viewedImages(true, new Set([runId]))).toEqual([{ after: "work-toggle", paths, output }]);
   });
 
   it("keeps imported V1 turns folded once the thread's first V2 run starts", () => {

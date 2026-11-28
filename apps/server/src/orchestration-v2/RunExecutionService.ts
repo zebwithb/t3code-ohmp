@@ -443,13 +443,16 @@ export function routeProviderEvent(
       if (event.appThread.id === input.threadId) {
         return [true, state];
       }
+      const parentThreadId = event.appThread.lineage.parentThreadId;
       const isOwnedSubagent =
         event.appThread.lineage.relationshipToParent === "subagent" &&
-        event.appThread.lineage.parentThreadId !== null &&
-        ownsThread(event.appThread.lineage.parentThreadId) &&
-        (!state.rootTurnEnded ||
-          state.workflowMemberParents.get(event.appThread.id) ===
-            event.appThread.lineage.parentThreadId);
+        parentThreadId !== null &&
+        ownsThread(parentThreadId) &&
+        (event.subagentOwnerTurnId === undefined
+          ? !state.rootTurnEnded ||
+            state.workflowMemberParents.get(event.appThread.id) === parentThreadId
+          : event.subagentOwnerTurnId === state.rootProviderTurnId &&
+            (!state.rootTurnEnded || ownsChildThread(parentThreadId)));
       if (!isOwnedSubagent) {
         return [false, state];
       }

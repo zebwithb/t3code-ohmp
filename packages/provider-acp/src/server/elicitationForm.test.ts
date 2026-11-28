@@ -45,6 +45,34 @@ describe("parseElicitationForm", () => {
     );
   }
 
+  it("keeps the prompt visible above a plain input's placeholder", () => {
+    const form = parseElicitationForm(
+      { properties: { value: { type: "string", description: "example.txt" } } },
+      "Enter the file name",
+    );
+    assert(form !== undefined);
+    assert.strictEqual(form.questions[0]?.header, "Enter the file name");
+    assert.strictEqual(form.questions[0]?.question, "example.txt");
+  });
+
+  it("prefills editable text and number fields with their ACP defaults", () => {
+    const form = parseElicitationForm(
+      {
+        properties: {
+          notes: { type: "string", title: "Notes", default: "  draft\n  " },
+          count: { type: "integer", title: "Count", default: 0 },
+          choice: { type: "string", enum: ["Approve", "Refine"], default: "Approve" },
+        },
+      },
+      "Edit the form",
+    );
+    assert(form !== undefined);
+    assert.deepStrictEqual(
+      form.questions.map((question) => question.initialAnswer),
+      ["  draft\n  ", "0", undefined],
+    );
+  });
+
   it("asks each question once when a choice has a free-text companion field", () => {
     // OMP's ask dialog follows each choice `q<n>` with a free-text `q<n>__other` field.
     const ask = (question: string, header: string) => ({

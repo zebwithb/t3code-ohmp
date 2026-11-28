@@ -31,6 +31,7 @@ import {
   isDeliveredProviderTurn,
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  supportsOmpNativeSubagentStop,
   MessageId,
   type NodeId,
   type ModelSelection,
@@ -14090,7 +14091,55 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       });
     }
     if (
+      subagent !== undefined &&
+      subagent.runId === command.runId &&
+      supportsOmpNativeSubagentStop(subagent)
+    ) {
+      const { nodes } = yield* loadProjectionForCommand(command, ["nodes"], {
+        nodeIds: [subagent.id],
+      });
+      const node = nodes.find((candidate) => candidate.id === subagent.id);
+      const owner = projection.providerThreads.find(
+        (candidate) => candidate.id === node?.providerThreadId,
+      );
+      const providerSessionId = owner?.providerSessionId;
+      const nativeTaskId = subagent.nativeTaskRef?.nativeId;
+      if (
+        !isOrchestrationV2WorkActive(subagent.status) ||
+        node?.kind !== "subagent" ||
+        providerSessionId == null ||
+        owner?.appThreadId !== command.threadId ||
+        owner.driver !== subagent.driver ||
+        owner.providerInstanceId !== subagent.providerInstanceId ||
+        nativeTaskId == null
+      ) {
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause: "The requested OHMP subagent is not active in its owning provider session.",
+        });
+      }
+      // A nested native child has no app run or provider turn. Its row still has a
+      // recorded owning provider thread, which can only be used for child Stop.
+      yield* Ref.update(effects, (existing) => [
+        ...existing,
+        {
+          id: `effect:${command.commandId}:subagent.stop:${subagent.id}`,
+          commandId: command.commandId,
+          threadId: command.threadId,
+          request: {
+            type: "provider-subagent.stop",
+            providerSessionId,
+            providerThreadId: owner.id,
+            nativeTaskId,
+          },
+        } satisfies PendingOrchestrationEffectV2,
+      ]);
+      return;
+    }
+    if (
       subagent === undefined ||
+      command.runId === null ||
       subagent.runId !== command.runId ||
       subagent.origin !== "provider_native" ||
       subagent.driver !== "claudeAgent" ||

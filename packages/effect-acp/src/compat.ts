@@ -360,7 +360,11 @@ export type SessionUpdate =
       readonly configOptions: ReadonlyArray<SessionConfigOption>;
       readonly _meta?: Meta;
     }
-  | { readonly sessionUpdate: "plan"; readonly entries: ReadonlyArray<V2.PlanEntry> }
+  | {
+      readonly sessionUpdate: "plan";
+      readonly entries: ReadonlyArray<V2.PlanEntry>;
+      readonly _meta?: Meta;
+    }
   | { readonly sessionUpdate: "current_mode_update"; readonly currentModeId: string }
   | {
       readonly sessionUpdate: "notice";

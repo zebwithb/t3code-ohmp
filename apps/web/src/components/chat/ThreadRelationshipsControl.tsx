@@ -31,6 +31,7 @@ import {
 import {
   isOrchestrationV2WorkActive,
   isProviderNativeSubagentThread,
+  supportsOmpNativeSubagentStop,
   NodeId,
   type EnvironmentId,
   type OrchestrationV2DelegatedFrom,
@@ -563,6 +564,7 @@ export function ThreadRelationshipsPanel(props: {
           threadId: subagent.threadId,
           runId: subagent.runId,
           nativeTaskRef: subagent.nativeTaskRef,
+          supportsOmpStop: supportsOmpNativeSubagentStop(subagent),
           nativeStatus: subagent.status,
           driver: subagent.driver,
           providerInstanceId: subagent.providerInstanceId,
@@ -830,8 +832,7 @@ export function ThreadRelationshipsPanel(props: {
       agent &&
       (agent.origin === "app_owned" ||
         (agent.origin === "provider_native" &&
-          agent.driver === "claudeAgent" &&
-          agent.runId != null &&
+          (agent.supportsOmpStop || (agent.driver === "claudeAgent" && agent.runId != null)) &&
           agent.nativeTaskRef?.strength === "strong" &&
           agent.nativeTaskRef.nativeId !== null &&
           ["pending", "running", "waiting"].includes(agent.nativeStatus))) &&

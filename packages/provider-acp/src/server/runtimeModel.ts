@@ -364,6 +364,29 @@ export function acpContentBlockDisplayText(
   }
 }
 
+const MAX_ACP_COMMAND_PNG_BYTES = 2 * 1024 * 1024;
+const MAX_ACP_COMMAND_PNG_BASE64 = Math.ceil(MAX_ACP_COMMAND_PNG_BYTES / 3) * 4;
+const PNG_SIGNATURE = Buffer.from("89504e470d0a1a0a", "hex");
+
+function acpUserPngs(content: ReadonlyArray<EffectAcpSchema.ToolCallContent>) {
+  const images: Array<{ type: "image"; mimeType: "image/png"; data: string }> = [];
+  let bytesLeft = 2 * MAX_ACP_COMMAND_PNG_BYTES;
+  for (const entry of content) {
+    if (images.length === 4) break;
+    if (entry.type !== "content" || entry.content.type !== "image") continue;
+    const { annotations, data, mimeType } = entry.content;
+    if (mimeType !== "image/png" || !annotations?.audience?.includes("user")) continue;
+    if (!data || data.length > MAX_ACP_COMMAND_PNG_BASE64) continue;
+    const bytes = Buffer.from(data, "base64");
+    if (bytes.length > Math.min(bytesLeft, MAX_ACP_COMMAND_PNG_BYTES)) continue;
+    if (!bytes.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)) continue;
+    if (bytes.toString("base64") !== data || images.some((image) => image.data === data)) continue;
+    bytesLeft -= bytes.length;
+    images.push({ type: "image", mimeType: "image/png", data });
+  }
+  return images;
+}
+
 function sanitizeAcpToolCallContent(
   content: ReadonlyArray<EffectAcpSchema.ToolCallContent>,
 ): ReadonlyArray<EffectAcpSchema.ToolCallContent> {
@@ -905,6 +928,9 @@ function makeToolCallState(
   }
   if (input.content != null) {
     data.content = sanitizeAcpToolCallContent(extractedContent.content ?? input.content);
+    if (input.status === "completed") data.userPngs = acpUserPngs(input.content);
+  } else if (input.content === null) {
+    data.userPngs = null;
   }
   const locations = locationsFromToolCallInput(input);
   if (locations !== undefined) {
@@ -1272,6 +1298,10 @@ export function extractMcpToolCallIdentity(
     meta?.toolName,
     claudeCode?.toolName,
     gooseToolCall?.toolName,
+    // OHMP keeps the MCP name here when the title describes the intent.
+    typeof toolCall.data.name === "string" && toolCall.data.name.startsWith("mcp__t3_code_")
+      ? toolCall.data.name
+      : undefined,
     toolCall.data.title,
   ].filter((value): value is string => typeof value === "string");
   for (const candidate of candidates) {

@@ -10,6 +10,7 @@ import "~/index.css";
 
 const state = vi.hoisted(() => ({
   projection: null as unknown,
+  commands: [] as unknown[],
   commandSucceeds: false,
   relatedShells: [] as unknown[],
   threadTitles: {} as Record<string, string>,
@@ -58,10 +59,12 @@ vi.mock(import("../../lib/archivedThreadsState"), () => ({
   })) as never,
 }));
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => async () =>
-    state.commandSucceeds
+  useAtomCommand: (() => async (input: unknown) => {
+    state.commands.push(input);
+    return state.commandSucceeds
       ? AsyncResult.success(undefined)
-      : AsyncResult.failure(Cause.fail(new Error("Connection lost")))) as never,
+      : AsyncResult.failure(Cause.fail(new Error("Connection lost")));
+  }) as never,
 }));
 
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
@@ -80,6 +83,7 @@ const threadId = ThreadId.make("fork");
 function setup() {
   useRightPanelStore.setState(useRightPanelStore.getInitialState());
   state.commandSucceeds = false;
+  state.commands = [];
   state.relatedShells = [];
   state.threadTitles = { source: "Source" };
   state.archivedThreads = [];
@@ -234,6 +238,58 @@ it("opens an idle child beside the thread, and in its place with the modifier", 
     expect(screen.router?.state.location.pathname).toBe("/local/omitted-child"),
   );
   expect(panel().surfaces).toHaveLength(1);
+});
+
+it("only offers Stop for an active negotiated OHMP native child, even without a run", async () => {
+  setup();
+  state.commandSucceeds = true;
+  const projection = makeThreadProjectionFixture();
+  const { id: parentId, updatedAt } = projection.thread;
+  const fixture = (title: string, nativeStop: boolean, status: "running" | "completed") => ({
+    id: NodeId.make(`task-${title}`),
+    threadId: parentId,
+    runId: null,
+    parentNodeId: NodeId.make("parent"),
+    origin: "provider_native",
+    createdBy: "agent",
+    driver: "acpRegistry",
+    providerInstanceId: projection.thread.providerInstanceId,
+    providerThreadId: null,
+    childThreadId: ThreadId.make(`child-${title}`),
+    nativeTaskRef: {
+      driver: "acpRegistry",
+      nativeId: "omp:child:00000000-0000-4000-8000-000000000001",
+      strength: "strong",
+    },
+    ...(nativeStop ? { nativeStop: "omp-acp-v1" } : {}),
+    prompt: "",
+    title,
+    model: null,
+    status,
+    result: null,
+    startedAt: updatedAt,
+    completedAt: status === "completed" ? updatedAt : null,
+    updatedAt,
+  });
+  const active = fixture("Nested", true, "running");
+  state.projection = {
+    ...projection,
+    subagents: [active, fixture("Unnegotiated", false, "running"), fixture("Finished", true, "completed")],
+  };
+  await using screen = await render(
+    <ThreadRelationshipsPanel
+      environmentId={environmentId}
+      threadId={parentId}
+      showLineage
+      showSideChats={false}
+    />,
+  );
+  await screen.getByRole("button", { name: /Previous agents/ }).click();
+  await expect.element(screen.getByRole("button", { name: "Stop subagent Unnegotiated" })).not.toBeInTheDocument();
+  await expect.element(screen.getByRole("button", { name: "Stop subagent Finished" })).not.toBeInTheDocument();
+  await userEvent.hover(screen.getByRole("button", { name: /Nested/ }).first());
+  await screen.getByRole("button", { name: "Stop subagent Nested" }).click();
+  expect(state.commands).toEqual([{ environmentId, input: { threadId: parentId, subagentId: active.id } }]);
 });
 
 it("keeps focus on the list when Show more pages reveal the last rows", async () => {
