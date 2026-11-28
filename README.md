@@ -34,4 +34,6 @@ Each disposable Windows VM enrolls the pinned public code-signing leaf in `Local
 
 The Update test starts the installed desktop without PowerShell 7's inherited `PSModulePath`. Otherwise Windows PowerShell 5.1 can fail to load `Get-AuthenticodeSignature` before it checks a single byte. Both installers must still have a valid signature, the exact pinned signer and a timestamp on the independent runner.
 
+The Update proof owns a fresh temporary install. The relaunched desktop can outlive the process that clicked Update. Teardown stops only processes whose executable is inside that install and waits for Windows to release its files. A persistent lock fails the job. `result.json` records `pass` only after the temporary workspace is gone; an earlier functional pass alone does not publish an installer.
+
 The provider build script pins the [OHMP source](https://github.com/can1357/oh-my-pi/tree/b55cd1bb664d8ab46ddc77f2a34eb47555dbf1ac), native addon and Bun distribution. Its patch series is under `provider/`. [Bun source and relinking instructions](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md) and the bundled native notices are also included under `resources/ohmp/notices` in the installer.

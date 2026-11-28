@@ -155,6 +155,7 @@ jobs:
         run: |
           $ErrorActionPreference='Stop'; $PSNativeCommandUseErrorActionPreference=$true
           py -3.12 -m pip install --disable-pip-version-check playwright==1.49.1 psutil==6.1.1 PyYAML==6.0.2
+          py -3.12 -m unittest discover -s tests -p test_upgrade_cleanup.py -v
           $plan=Get-Content -Raw plan/channel-plan.json | ConvertFrom-Json
           $a=(Resolve-Path ('a/T3-Code-OHMP-'+$plan.a.version+'-x64.exe')).Path
           $b=(Resolve-Path ('b/T3-Code-OHMP-'+$plan.b.version+'-x64.exe')).Path

@@ -99,6 +99,49 @@ def main_pids(app):
     return result
 
 
+def stop_installed_processes(install, deadline):
+    import psutil
+    owned = []
+    for pid in psutil.pids():
+        try:
+            proc = psutil.Process(pid)
+            image = proc.exe()
+        except (psutil.AccessDenied, psutil.NoSuchProcess):
+            continue
+        # An NSIS relaunch can outlive A's job. Match the image in this run's new install,
+        # not a process name, reused PID, or a system process that happens to hold a lock.
+        if image and Path(image).is_relative_to(install):
+            try:
+                proc.kill()
+            except psutil.NoSuchProcess:
+                continue
+            owned.append(proc)
+    if owned:
+        print(f'Waiting for {len(owned)} private install process(es) to exit', flush=True)
+        _, alive = psutil.wait_procs(owned, timeout=max(0, deadline-time.monotonic()))
+        if alive:
+            raise TimeoutError('A private install process did not exit')
+
+
+@contextlib.contextmanager
+def proof_workspace(parent, *, cleanup_timeout=20):
+    workspace = tempfile.TemporaryDirectory(prefix='t3-fork-proof-', dir=parent)
+    root = Path(workspace.name).resolve()
+    try:
+        yield root
+    finally:
+        deadline = time.monotonic() + cleanup_timeout
+        while True:
+            stop_installed_processes(root/'Installed', deadline)
+            try:
+                workspace.cleanup()
+                break
+            except OSError as error:
+                if getattr(error, 'winerror', None) not in (5, 32, 33, 145) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(.2)
+
+
 def click_update(q,app,root,evidence,version,report):
     from playwright.sync_api import sync_playwright, Error as BrowserError
     with socket.socket() as sock: sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
@@ -166,8 +209,8 @@ def main():
         for installer in (a.installer_a,a.installer_b): verify_file(installer,a.thumbprint)
         require((a.feed_dir/a.installer_b.name).samefile(a.installer_b),'Not serving the tested installer B')
         q=parity()
-        with tempfile.TemporaryDirectory(prefix='t3-fork-proof-',dir=os.environ['RUNNER_TEMP']) as tmp:
-            root=Path(tmp); dest=root/'Installed'; app=dest/'T3 Code OHMP.exe'; require(not dest.exists(),'Installation must start empty')
+        with proof_workspace(os.environ['RUNNER_TEMP']) as root:
+            dest=root/'Installed'; app=dest/'T3 Code OHMP.exe'; require(not dest.exists(),'Installation must start empty')
             report['stage']='install-A'; subprocess.run([a.installer_a,'/S','/D='+str(dest)],check=True,timeout=160)
             require(installed_version(app)==a.version_a,'Installed A manifest version mismatch'); verify_file(app,a.thumbprint)
             report['stage']='native-history-A'; first=native_run(q,app,a.chromium,root,evidence/'before'); before=saved(q,root,first['threadId'])
@@ -180,7 +223,8 @@ def main():
             second=native_run(q,app,a.chromium,root,evidence/'after',(first['threadId'],first['runId']))
             require(first['threadId']!=second['threadId'] and second.get('openedPreUpgradeChild'),'B did not open the actual pre-upgrade child after a new durable turn')
             require(saved(q,root,first['threadId'])==before,'First B write or client reload changed pre-upgrade state')
-            report.update(result='pass',stage='complete',signedInstallerAndApp=True,historyAndSettingsPreserved=True,preUpgradeChildReopened=True,scopedStopBeforeAndAfter=True,signer=a.thumbprint)
+            report.update(stage='cleanup',signedInstallerAndApp=True,historyAndSettingsPreserved=True,preUpgradeChildReopened=True,scopedStopBeforeAndAfter=True,signer=a.thumbprint)
+        report.update(result='pass',stage='complete',proofWorkspaceRemoved=True)
     finally: (evidence/'result.json').write_text(json.dumps(report,indent=2)+'\n',encoding='utf-8')
     print(json.dumps(report))
 
