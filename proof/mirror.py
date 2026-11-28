@@ -39,7 +39,8 @@ def mirror(root, feed, installer):
     command('openssl','x509','-in',str(cert),'-outform','DER','-out',str(der))
     fingerprint=sha1(der.read_bytes()).hexdigest(); created=False; made_dir=False
     # Separate short-lived TLS leaf for this one loopback endpoint only; never use the fleet signing key for TLS.
-    command('certutil','-user','-addstore','Root',str(der))
+    # certutil defaults to LocalMachine. The protected CurrentUser Root can prompt without a desktop.
+    command('certutil','-addstore','Root',str(der))
     try:
         with ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=str(feed))) as server:
             ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.load_cert_chain(cert,key); server.socket=ctx.wrap_socket(server.socket,server_side=True)
@@ -54,5 +55,5 @@ def mirror(root, feed, installer):
     finally:
         if created: policy.unlink()
         if made_dir: policy.parent.rmdir()
-        command('certutil','-user','-delstore','Root',fingerprint)
+        command('certutil','-delstore','Root',fingerprint)
         key.unlink(missing_ok=True)

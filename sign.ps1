@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$Unpacked, [Parameter(Mandatory)][string]$Ve
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($Version -cnotmatch '^\d+\.\d+\.\d+-nightly\.\d{8}\.\d+$') { throw 'Unexpected release version' }
+# Read-only: the no-secret enrollment step must have finished before the private key is used.
 & (Join-Path $PSScriptRoot 'trust/Trust-FleetPublisher.ps1')
 $payload = (Resolve-Path -LiteralPath $Unpacked).Path; $out = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $out) { throw 'Installer output must be fresh' }
@@ -28,9 +29,14 @@ try {
     # Enforce the loose-file budget on what ships, including the bundled provider and license notices.
     $count = @(Get-ChildItem -LiteralPath $payload -Force -Recurse -File).Count
     if ($count -gt 80) { throw "Final Windows payload contains $count files; expected at most 80" }
+    Write-Host 'Importing the pinned signing key into the disposable runner user store.'
     $key = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My; Remove-Item -LiteralPath $pfx -Force
     if (!$key.HasPrivateKey -or $key.Thumbprint -cne $signer) { throw 'Signing key does not match the pinned public certificate' }
-    foreach ($p in $app,$omp) { & $tool sign /q /sha1 $signer /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $p; Assert-Signed $p }
+    foreach ($p in $app,$omp) {
+        Write-Host "Signing and verifying $([IO.Path]::GetFileName($p))."
+        & $tool sign /q /sha1 $signer /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $p
+        Assert-Signed $p
+    }
     $manifest = @{name='t3-code-ohmp'; productName='T3 Code OHMP'; version=$Version; description='Independent T3 Code with native OHMP'; author='Zeb OHMP Nightly'; main='index.js'}
     $manifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $work 'package.json') -Encoding utf8NoBOM
     $cfg = @{

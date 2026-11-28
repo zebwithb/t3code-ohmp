@@ -103,6 +103,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - name: Enroll pinned public publisher on the disposable signing runner
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./trust/Trust-FleetPublisher.ps1 -Install
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with: { node-version: '26.13.1', package-manager-cache: false }
       - name: Install locked packager, no candidate dependency or lifecycle script
@@ -131,6 +135,10 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with: { ref: '${{ github.sha }}', persist-credentials: false }
+      - name: Enroll pinned public publisher on the disposable update runner
+        timeout-minutes: 2
+        shell: pwsh
+        run: ./trust/Trust-FleetPublisher.ps1 -Install
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with: { name: release-plan, path: plan }
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -146,7 +154,6 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference='Stop'; $PSNativeCommandUseErrorActionPreference=$true
-          ./trust/Trust-FleetPublisher.ps1
           py -3.12 -m pip install --disable-pip-version-check playwright==1.49.1 psutil==6.1.1 PyYAML==6.0.2
           $plan=Get-Content -Raw plan/channel-plan.json | ConvertFrom-Json
           $a=(Resolve-Path ('a/T3-Code-OHMP-'+$plan.a.version+'-x64.exe')).Path
