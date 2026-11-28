@@ -26,4 +26,6 @@ The fork starts with a separate `%USERPROFILE%\.t3-ohmp` profile. Updates preser
 
 Each disposable Windows VM enrolls the pinned public code-signing leaf in `LocalMachine\Root` to avoid interactive current-user root consent. `TrustedPublisher` and the signing job’s private key stay scoped to its runner user. Enrollment has a two-minute limit and no signing credentials. The update proof uses a separate, one-day localhost TLS leaf and removes it from the VM's machine store when the mirror closes. Neither operation runs on user machines.
 
+The Update test starts the installed desktop without PowerShell 7's inherited `PSModulePath`. Otherwise Windows PowerShell 5.1 can fail to load `Get-AuthenticodeSignature` before it checks a single byte. Both installers must still have a valid signature, the exact pinned signer and a timestamp on the independent runner.
+
 The provider build script pins the [OHMP source](https://github.com/can1357/oh-my-pi/tree/b55cd1bb664d8ab46ddc77f2a34eb47555dbf1ac), native addon and Bun distribution. Its patch series is under `provider/`. [Bun source and relinking instructions](https://github.com/oven-sh/bun/blob/38afee6c84fcf48c0edb2466aa4b27d287a59c30/LICENSE.md) and the bundled native notices are also included under `resources/ohmp/notices` in the installer.

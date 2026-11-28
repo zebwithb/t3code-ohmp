@@ -160,6 +160,8 @@ jobs:
           $b=(Resolve-Path ('b/T3-Code-OHMP-'+$plan.b.version+'-x64.exe')).Path
           $signer=([Security.Cryptography.X509Certificates.X509Certificate2]::new((Resolve-Path trust/ohmp-nightly.cer).Path)).Thumbprint
           $edge=Join-Path ${env:ProgramFiles(x86)} 'Microsoft/Edge/Application/msedge.exe'
+          # Native descendants, including the desktop updater, must load their own Windows PowerShell modules.
+          Remove-Item Env:PSModulePath -ErrorAction SilentlyContinue
           py -3.12 proof/upgrade.py --installer-a $a --installer-b $b --feed-dir (Resolve-Path b).Path --version-a $plan.a.version --version-b $plan.b.version --thumbprint $signer --chromium $edge --evidence-dir "$pwd/evidence"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()

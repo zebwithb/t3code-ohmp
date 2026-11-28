@@ -38,9 +38,13 @@ def parity():
 
 
 def verify_file(path, thumb):
-    command="$s=Get-AuthenticodeSignature -LiteralPath $env:VERIFY_PATH; if($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -cne $env:VERIFY_SIGNER -or !$s.TimeStamperCertificate){throw 'Signed publisher or timestamp mismatch'}"
+    command = """$ErrorActionPreference='Stop'
+$s=Get-AuthenticodeSignature -LiteralPath $env:VERIFY_PATH
+if ($s.Status -ne 'Valid' -or $s.SignerCertificate.Thumbprint -cne $env:VERIFY_SIGNER -or !$s.TimeStamperCertificate) {
+    throw "Authenticode rejected $($env:VERIFY_PATH): status=$($s.Status); signer=$($s.SignerCertificate.Thumbprint); timestamp=$([bool]$s.TimeStamperCertificate)"
+}"""
     subprocess.run(['powershell.exe','-NoProfile','-NonInteractive','-Command',command],check=True,timeout=35,
-                   env={**os.environ,'VERIFY_PATH':str(path),'VERIFY_SIGNER':thumb},capture_output=True)
+                   env={**os.environ,'VERIFY_PATH':str(path),'VERIFY_SIGNER':thumb})
 
 
 def installed_version(app):
