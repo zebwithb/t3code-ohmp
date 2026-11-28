@@ -44,6 +44,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import * as SqlClient from "effect/sql/SqlClient";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import { bundledOhmpPath } from "@t3tools/shared/ohmpWindows";
 import { resolveSymlinkTarget } from "@t3tools/shared/symlink";
 import * as ServerConfig from "./config.ts";
 import { type DeepPartial, deepMerge } from "@t3tools/shared/Struct";
@@ -734,12 +736,28 @@ const make = Effect.gen(function* () {
     providers: managedProviders,
     summary: managedPolicy,
   } = yield* ManagedPolicy.ManagedPolicy;
-  // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
+  const commandPath = bundledOhmpPath(yield* HostProcess.ExecutablePath, yield* HostProcess.Platform);
+  const ohmpId = ProviderInstanceId.make("acpRegistry_ohmp");
+  const bundledProvider: ProviderInstanceConfig | undefined =
+    commandPath === undefined
+      ? undefined
+      : {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          displayName: "OHMP",
+          enabled: true,
+          config: { source: "local", commandPath, commandArgs: ["acp"] },
+        };
+  const toEffective = (stored: ServerSettings) => {
+    // Discovery and project launch share this default. Saved choices and policy still take precedence.
+    const settings =
+      bundledProvider !== undefined && !Object.hasOwn(stored.providerInstances, ohmpId)
+        ? { ...stored, providerInstances: { ...stored.providerInstances, [ohmpId]: bundledProvider } }
+        : stored;
+    return resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
+  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
