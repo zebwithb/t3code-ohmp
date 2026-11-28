@@ -11,7 +11,6 @@ import {
 import * as NodeUtil from "node:util";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
-import { bundledOhmpPath } from "@t3tools/shared/ohmpWindows";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -55,17 +54,8 @@ type ProviderInstanceRegistryHydrationEnv =
 
 export const deriveProviderInstanceConfigMap = (
   settings: ServerSettings,
-  bundledOhmp = bundledOhmpPath(process.execPath, process.platform),
 ): ProviderInstanceConfigMap => {
   const merged: Record<string, ProviderInstanceConfig> = { ...settings.providerInstances };
-  if (bundledOhmp !== undefined && !Object.hasOwn(merged, "acpRegistry_ohmp")) {
-    merged.acpRegistry_ohmp = {
-      driver: ProviderDriverKind.make("acpRegistry"),
-      displayName: "OHMP",
-      enabled: true,
-      config: { source: "local", commandPath: bundledOhmp, commandArgs: ["acp"] },
-    };
-  }
 
   for (const driver of BUILT_IN_DRIVERS) {
     if (driver.metadata.hasDefaultInstance === false) continue;

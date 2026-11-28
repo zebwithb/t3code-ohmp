@@ -11,6 +11,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceEnvironment,
   ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
   resolveProviderInstanceEnabled,
   SecretProviderId,
   ServerSettings,
@@ -21,6 +22,7 @@ import {
   type SimlockDeviceHostConfig,
 } from "@t3tools/contracts";
 import { createModelSelection } from "@t3tools/shared/model";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -150,6 +152,55 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect("allows the bundled OHMP in new projects without changing saved permissions or paths", () =>
+    Effect.gen(function* () {
+      const config = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const service = yield* ServerSettingsModule.ServerSettingsService;
+      const id = ProviderInstanceId.make("acpRegistry_ohmp");
+      const fresh = ProjectId.make("fresh");
+      const blocked = ProjectId.make("blocked");
+      yield* fs.writeFileString(
+        config.settingsPath,
+        JSON.stringify({
+          enableAgentBrowserAccess: false,
+          storageCleanup: { logsAfterDays: 37 },
+          projectSettingsOverrides: { [blocked]: { providerInstances: { [id]: { enabled: false } } } },
+        }),
+      );
+      const settings = yield* service.getSettings;
+      assert.isTrue(resolveProjectProviderInstanceEnabled(settings, fresh, id));
+      assert.isFalse(resolveProjectProviderInstanceEnabled(settings, blocked, id));
+      assert.deepEqual(deriveProviderInstanceConfigMap(settings)[id]?.config, {
+        source: "local",
+        commandPath: "C:\\Fork\\resources\\ohmp\\omp.exe",
+        commandArgs: ["acp"],
+      });
+      yield* service.updateSettings({ responseStreamingMode: "turn" });
+      const saved = yield* decodeServerSettingsJson(yield* fs.readFileString(config.settingsPath));
+      assert.notExists(saved.providerInstances[id]);
+      assert.isFalse(saved.enableAgentBrowserAccess);
+      assert.equal(saved.storageCleanup.logsAfterDays, 37);
+      assert.isFalse(saved.projectSettingsOverrides[blocked]?.providerInstances?.[id]?.enabled);
+      const explicit = {
+        driver: ProviderDriverKind.make("acpRegistry"),
+        enabled: false,
+        config: { source: "local", commandPath: "D:\\Personal\\omp.exe", commandArgs: ["acp"] },
+      };
+      yield* service.updateProviderInstance({
+        operation: "upsert",
+        instanceId: id,
+        instance: explicit,
+      });
+      const changed = yield* service.getSettings;
+      assert.isFalse(resolveProjectProviderInstanceEnabled(changed, fresh, id));
+      assert.deepEqual(changed.providerInstances[id]?.config, explicit.config);
+    }).pipe(
+      Effect.provide(layerServerSettings()),
+      Effect.provideService(HostProcess.ExecutablePath, "C:\\Fork\\T3 Code OHMP.exe"),
+      Effect.provideService(HostProcess.Platform, "win32"),
+    ),
+  );
   it.effect("serializes concurrent model preference edits without cancelling duplicate adds", () =>
     Effect.gen(function* () {
       const service = yield* ServerSettingsModule.ServerSettingsService;
