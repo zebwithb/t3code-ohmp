@@ -10,6 +10,8 @@ The channel checks for a published upstream nightly every four hours. It creates
 
 Product merges retain the fork's workflow definitions; new upstream application code and other source changes merge normally. The release controller never executes the product checkout while holding the signer or a writable token. A changed sync branch or merge conflict stops the channel rather than forcing a merge.
 
+For the first release, `bootstrap.json` pins the installer A source. If A needs a product repair, that pin must be a single commit on the original base, with no workflow or upstream-marker edits. The controller merges the same fix into B, fast-forwards only its previously computed sync head, and reconstructs that exact merge before promotion. Later updates use the proven product history normally.
+
 The Windows package omits pre-generated V8 bytecode, matching the upstream Windows release. Its unsigned build still runs the native-load and extracted-server checks. The signer rejects a final payload over 80 loose files, including OHMP and its license notices.
 
 A merge conflict, wrong publisher, changed baseline digest, failed updater or failed child check leaves the last published feed alone. Re-run **Actions → Windows OHMP nightly** after resolving the cause. The release includes the source commit and a link to the exact proof run.
@@ -21,6 +23,8 @@ A merge conflict, wrong publisher, changed baseline digest, failed updater or fa
 3. Once approved and installed, launch **T3 Code OHMP**. Use its normal **Update** button for subsequent releases. The official **T3 Code** application continues to use its own feed.
 
 The fork starts with a separate `%USERPROFILE%\.t3-ohmp` profile. Updates preserve history **within that profile**. The initial installation does not import existing `%USERPROFILE%\.t3` history. Do not point two running applications at the same home. This Windows installer does not update an Ubuntu service or enroll another PC.
+
+On a fresh fork profile, bundled OHMP is available to both model discovery and thread launch without configuring a provider. Its install path is not written on an unrelated settings save. Explicit provider paths, disabled instances, project overrides and managed policy keep their normal precedence.
 
 **Trust scope:** the private fleet certificate is trusted only inside disposable Windows CI. Do not install a root on a workstation as part of this workflow. The official T3 desktop uses a different publisher and feed. It is never overwritten. Enabling the fork on a real PC requires a separate publisher decision and a one-time fork installation; only subsequent upgrades use its normal Update button.
 

@@ -50,7 +50,7 @@ def controlled_tree(repo, revision, base, marker=None):
     return git(repo,'write-tree')
 
 
-def candidate(repo,base,old,up,tag):
+def candidates(repo,base,old,up,tag,repair=None):
     git(repo,'merge-base','--is-ancestor',old,base); git(repo,'merge-base','--is-ancestor',old,up)
     date=git(repo,'show','-s','--format=%cI',up)
     env={f'GIT_{who}_{field}':v for who in ('AUTHOR','COMMITTER') for field,v in [('NAME','github-actions[bot]'),('EMAIL','41898282+github-actions[bot]@users.noreply.github.com'),('DATE',date)]}
@@ -62,7 +62,30 @@ def candidate(repo,base,old,up,tag):
     new_tree=commit_tree(controlled_tree(repo,up,base),old_tree,msg='Released upstream changes')
     tree=git(repo,'merge-tree','--write-tree',fork_side,new_tree); sha(tree)
     stamped=controlled_tree(repo,tree,base,tag)
-    return commit_tree(stamped,base,up,msg='Merge released upstream '+tag+' into '+BRANCH)
+    merged=commit_tree(stamped,base,up,msg='Merge released upstream '+tag+' into '+BRANCH)
+    if repair is None: return merged,merged
+    if git(repo,'show','-s','--format=%P',repair)!=base or git(repo,'diff','--name-only',base,repair,'--',MARKER,WORKFLOWS):
+        raise ValueError('Bootstrap repair must be one product-only commit on the exact original base')
+    tree=sha(git(repo,'merge-tree','--write-tree',merged,repair))
+    return merged,commit_tree(tree,merged,repair,msg='Include qualified bootstrap source '+repair)
+
+
+def bootstrap_repair(repo,base,prior):
+    bootstrap=json.loads(Path(__file__).with_name('bootstrap.json').read_text(encoding='utf-8'))
+    if prior!=bootstrap['upstream_tag'] or base==bootstrap['source_sha']: return None
+    repair=sha(bootstrap['source_sha'])
+    git(repo,'fetch','--quiet','--filter=blob:none','--no-tags','fork',repair)
+    return repair
+
+
+def publish_candidate_ref(repo,branch,merged,head):
+    ref='refs/heads/'+branch
+    remote=git(repo,'ls-remote','--refs','fork',ref)
+    if remote:
+        tip=remote.split()[0]
+        if tip==head: return
+        if tip!=merged: raise ValueError('Existing sync branch changed; refusing to replace it')
+    git(repo,'push','fork',head+':'+ref)
 
 
 def refs(tag):
@@ -88,10 +111,8 @@ def check_pr(pr,head,branch):
 def plan(repo):
     tag=published(); base,prior,old,up=inputs(repo,tag); out=dict(changed=tag!=prior,base_sha=base,base_upstream_tag=prior,source_sha=base,upstream_tag=tag,upstream_sha=up,pr_number=None,pr_url=None)
     if not out['changed']: return out
-    head=candidate(repo,base,old,up,tag); branch=refs(tag); ref='refs/heads/'+branch
-    remote=git(repo,'ls-remote','--refs','fork',ref)
-    if remote and remote.split()[0]!=head: raise ValueError('Existing sync branch changed; refusing to replace it')
-    if not remote: git(repo,'push','fork',head+':'+ref)
+    merged,head=candidates(repo,base,old,up,tag,bootstrap_repair(repo,base,prior)); branch=refs(tag)
+    publish_candidate_ref(repo,branch,merged,head)
     prs=api('GET',f'pulls?state=open&base={BRANCH}&head={REPO.split("/")[0]}:{branch}')
     if len(prs)>1: raise ValueError('Ambiguous source PR')
     pr=prs[0] if prs else api('POST','pulls',{'head':branch,'base':BRANCH,'title':'Sync upstream '+tag,'body':f'Released upstream `{UP}@{up}`. The signed Windows desktop Update, retained history and native-child proof must pass before promotion.'})
@@ -114,7 +135,7 @@ def promote(repo,p):
     if not p['changed']:
         if base!=p['source_sha'] or tag!=prior: raise ValueError('Invalid unchanged source plan')
         return
-    head=candidate(repo,base,old,up,tag)
+    _,head=candidates(repo,base,old,up,tag,bootstrap_repair(repo,base,prior))
     if head!=p['source_sha']: raise ValueError('Reconstructed product tree no longer matches tested source')
     pr=api('GET','pulls/'+str(int(p['pr_number']))); check_pr(pr,head,refs(tag))
     # Normal fast-forward push: a racing product commit prevents promotion, never rewrites it.
