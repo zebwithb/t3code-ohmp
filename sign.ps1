@@ -25,6 +25,9 @@ try {
     node $verify identity (Join-Path $payload 'resources/app-update.yml')
     $notices = [IO.Directory]::CreateDirectory((Join-Path $payload 'resources/ohmp/notices'))
     Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'licenses') -File | Copy-Item -Destination $notices.FullName
+    # Enforce the loose-file budget on what ships, including the bundled provider and license notices.
+    $count = @(Get-ChildItem -LiteralPath $payload -Force -Recurse -File).Count
+    if ($count -gt 80) { throw "Final Windows payload contains $count files; expected at most 80" }
     $key = Import-PfxCertificate -FilePath $pfx -Password $password -CertStoreLocation Cert:\CurrentUser\My; Remove-Item -LiteralPath $pfx -Force
     if (!$key.HasPrivateKey -or $key.Thumbprint -cne $signer) { throw 'Signing key does not match the pinned public certificate' }
     foreach ($p in $app,$omp) { & $tool sign /q /sha1 $signer /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 $p; Assert-Signed $p }

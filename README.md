@@ -10,6 +10,8 @@ The channel checks for a published upstream nightly every four hours. It creates
 
 Product merges retain the fork's workflow definitions; new upstream application code and other source changes merge normally. The release controller never executes the product checkout while holding the signer or a writable token. A changed sync branch or merge conflict stops the channel rather than forcing a merge.
 
+The Windows package omits pre-generated V8 bytecode, matching the upstream Windows release. Its unsigned build still runs the native-load and extracted-server checks. The signer rejects a final payload over 80 loose files, including OHMP and its license notices.
+
 A merge conflict, wrong publisher, changed baseline digest, failed updater or failed child check leaves the last published feed alone. Re-run **Actions → Windows OHMP nightly** after resolving the cause. The release includes the source commit and a link to the exact proof run.
 
 ## First install and everyday updates
