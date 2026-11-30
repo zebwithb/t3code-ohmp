@@ -12,7 +12,6 @@ import {
   AgentSessionScanError,
   AgentSessionSource,
   EventId,
-  MessageId,
   PlanId,
   ProjectId,
   ProviderDriverKind,
@@ -21,7 +20,6 @@ import {
   type AgentSessionImportInput,
   type AgentSessionImportResult,
   type OrchestrationV2AppThread,
-  type OrchestrationV2ConversationMessage,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
   type OrchestrationV2TurnItem,
@@ -37,6 +35,7 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as EventSink from "../orchestration-v2/EventSink.ts";
+import * as ImportedHistory from "../orchestration-v2/importedHistory.ts";
 import * as IdAllocator from "@t3tools/provider-core/server/IdAllocator";
 import type {
   ProviderAdapterV2HistoricalActivity,
@@ -113,10 +112,6 @@ export function isNativeHistoryPending(input: {
 function dateTime(value: string): DateTime.Utc {
   return DateTime.makeUnsafe(value);
 }
-
-type HistoryMessage = Omit<AgentSessionScanner.AgentSessionThreadMessage, "role"> & {
-  readonly role: AgentSessionScanner.AgentSessionThreadMessage["role"] | "reasoning";
-};
 
 function nativeActivityEvent(input: {
   readonly threadId: ThreadId;
@@ -214,91 +209,12 @@ function nativeHistoryEvents(
   return { events, messageCount: messageIndex };
 }
 
-function messageEvents(input: {
+const messageEvents = (input: {
   readonly threadId: ThreadId;
   readonly index: number;
   readonly ordinal?: number;
-  readonly message: HistoryMessage;
-}): ReadonlyArray<OrchestrationV2DomainEvent> {
-  const ordinal = input.ordinal ?? input.index + 1;
-  const suffix = String(input.index).padStart(6, "0");
-  const messageId = MessageId.make(`${input.threadId}:${suffix}`);
-  const turnItemId = TurnItemId.make(
-    `${IMPORT_EVENT_PREFIX}:turn-item:${input.threadId}:${suffix}`,
-  );
-  const at = dateTime(input.message.createdAt);
-  const common = {
-    id: turnItemId,
-    threadId: input.threadId,
-    runId: null,
-    nodeId: null,
-    providerThreadId: null,
-    providerTurnId: null,
-    nativeItemRef: null,
-    parentItemId: null,
-    ordinal,
-    status: "completed" as const,
-    title: null,
-    startedAt: at,
-    completedAt: at,
-    updatedAt: at,
-  };
-  const turnItemEvent = (payload: OrchestrationV2TurnItem): OrchestrationV2DomainEvent => ({
-    id: EventId.make(turnItemId),
-    type: "turn-item.updated",
-    threadId: input.threadId,
-    occurredAt: at,
-    payload,
-  });
-  if (input.message.role === "reasoning") {
-    return [
-      turnItemEvent({ ...common, type: "reasoning", text: input.message.text, streaming: false }),
-    ];
-  }
-  const message: OrchestrationV2ConversationMessage = {
-    createdBy: input.message.role === "user" ? "user" : "agent",
-    creationSource: "server",
-    id: messageId,
-    threadId: input.threadId,
-    runId: null,
-    nodeId: null,
-    role: input.message.role,
-    text: input.message.text,
-    attachments: [],
-    streaming: false,
-    createdAt: at,
-    updatedAt: at,
-  };
-  const turnItem: OrchestrationV2TurnItem =
-    input.message.role === "user"
-      ? {
-          ...common,
-          createdBy: "user",
-          creationSource: "server",
-          type: "user_message",
-          messageId,
-          inputIntent: "turn_start",
-          text: input.message.text,
-          attachments: [],
-        }
-      : {
-          ...common,
-          type: "assistant_message",
-          messageId,
-          text: input.message.text,
-          streaming: false,
-        };
-  return [
-    {
-      id: EventId.make(`${IMPORT_EVENT_PREFIX}:message:${input.threadId}:${suffix}`),
-      type: "message.updated",
-      threadId: input.threadId,
-      occurredAt: at,
-      payload: message,
-    },
-    turnItemEvent(turnItem),
-  ];
-}
+  readonly message: ImportedHistory.ImportedHistoryMessage;
+}) => ImportedHistory.importedMessageEvents({ prefix: IMPORT_EVENT_PREFIX, ...input });
 
 function historyTruncatedEvent(input: {
   readonly threadId: ThreadId;
