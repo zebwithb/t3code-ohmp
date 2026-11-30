@@ -1280,6 +1280,7 @@ const ThreadWorkLogRow = function ThreadWorkLogRow(
             <QuestionAnswerHistory
               environmentId={props.environmentId}
               answer={row.workEntry.questionAnswer}
+              renderMarkdown={props.renderReasoning}
             />
           ) : null}
           {viewedImagePath ? (

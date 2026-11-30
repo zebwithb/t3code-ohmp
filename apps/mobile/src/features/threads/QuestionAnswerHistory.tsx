@@ -4,6 +4,7 @@ import type {
   UserInputAttachments,
 } from "@t3tools/contracts";
 import { Image } from "expo-image";
+import type { ReactNode } from "react";
 import { Pressable, View } from "react-native";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { getQuestionAnswerText } from "@t3tools/client-runtime/work-log/user-input";
@@ -43,6 +44,7 @@ function AnswerFile(props: {
 export function QuestionAnswerHistory(props: {
   environmentId: EnvironmentId;
   answer: UserInputAttachmentAnswerPayload;
+  renderMarkdown: (text: string) => ReactNode;
 }) {
   return (
     <View className="gap-2">
@@ -54,11 +56,9 @@ export function QuestionAnswerHistory(props: {
         ]),
       ].map((questionId) => (
         <View key={questionId} className="gap-1">
-          {props.answer.questionTextById?.[questionId] ? (
-            <Text className="text-sm text-foreground-muted">
-              {props.answer.questionTextById[questionId]}
-            </Text>
-          ) : null}
+          {props.answer.questionTextById?.[questionId]
+            ? props.renderMarkdown(props.answer.questionTextById[questionId])
+            : null}
           {getQuestionAnswerText(props.answer.answers[questionId]) ? (
             <Text className="ml-3 text-sm text-foreground-muted">
               {getQuestionAnswerText(props.answer.answers[questionId])}
