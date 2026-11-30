@@ -1,0 +1,120 @@
+diff --git a/packages/coding-agent/src/tools/html-form/data.ts b/packages/coding-agent/src/tools/html-form/data.ts
+--- a/packages/coding-agent/src/tools/html-form/data.ts
++++ b/packages/coding-agent/src/tools/html-form/data.ts
+@@ -171,12 +171,30 @@ export function blockText(block: FormBlock): string | undefined {
+ 				.map((item, index) => `${block.ordered ? `${index + 1}.` : "-"} ${spansText(item)}`)
+ 				.join("\n");
+ 		case "table":
+-			return block.rows.map(cells => cells.map(cell => spansText(cell)).join(" | ")).join("\n");
++			return tableMarkdown(block.rows.map(cells => cells.map(cell => spansText(cell))));
+ 		default:
+ 			return undefined;
+ 	}
+ }
+ 
++/**
++ * A table as a GitHub-flavored Markdown table, which ACP clients render and
++ * which still reads as a grid in plain text. GFM tables have exactly one
++ * header row: the first row heads the table whether or not the form marked it
++ * as a header (a table without `<th>` usually still starts with its labels),
++ * and any further header rows become body rows. Short rows are padded with
++ * empty cells; `|` in a cell is escaped and line breaks are collapsed.
++ */
++function tableMarkdown(rows: string[][]): string {
++	const width = Math.max(1, ...rows.map(cells => cells.length));
++	const line = (cells: string[]) =>
++		`| ${Array.from({ length: width }, (_, at) =>
++			(cells[at] ?? "").replace(/\s+/g, " ").trim().replace(/\|/g, "\\|"),
++		).join(" | ")} |`;
++	const [header = [], ...body] = rows;
++	return [line(header), `| ${Array(width).fill("---").join(" | ")} |`, ...body.map(line)].join("\n");
++}
++
+ /**
+  * The form's section titles and context blocks as plain text, in order, for a
+  * host that shows the whole form with each named field titled by its question
+diff --git a/packages/coding-agent/test/acp-agent.test.ts b/packages/coding-agent/test/acp-agent.test.ts
+--- a/packages/coding-agent/test/acp-agent.test.ts
++++ b/packages/coding-agent/test/acp-agent.test.ts
+@@ -4124,6 +4124,23 @@ describe("ACP agent", () => {
+   <input type="hidden" name="source" value="ci">
+ </form>`;
+ 
++		it("sends a form table in the elicitation message as a GitHub-flavored Markdown table", async () => {
++			const { connection, calls } = createElicitConnection(async () => ({ action: "accept", content: { pick: "a" } }));
++			const ctx = createAcpExtensionUiContext(connection, () => "session-form", FORM_CAPABILITIES);
++
++			await ctx.formDialog!(`<form>
++  <table>
++    <tr><th></th><th>A</th><th>B</th></tr>
++    <tr><td>Staying current</td><td>Automatic</td><td>Manual | slow</td></tr>
++  </table>
++  <label>Pick <input type="text" name="pick"></label>
++</form>`);
++
++			expect(calls[0]?.message).toBe(
++				"|  | A | B |\n| --- | --- | --- |\n| Staying current | Automatic | Manual \\| slow |",
++			);
++		});
++
+ 		it("translates an HTML form into one elicitation with a property per field", async () => {
+ 			const { connection, calls } = createElicitConnection(async () => ({
+ 				action: "accept",
+diff --git a/packages/coding-agent/test/tools/ask.test.ts b/packages/coding-agent/test/tools/ask.test.ts
+--- a/packages/coding-agent/test/tools/ask.test.ts
++++ b/packages/coding-agent/test/tools/ask.test.ts
+@@ -540,7 +540,7 @@ describe("AskTool without a form surface", () => {
+ 				"Both jobs read the same base image.",
+ 				"- build: needs the toolchain\n- test: only the runtime",
+ 				"FROM debian:12",
+-				"Job | Time\nbuild | 4m",
++				"| Job | Time |\n| --- | --- |\n| build | 4m |",
+ 				"How should these two jobs use the image?",
+ 			].join("\n\n"),
+ 		);
+@@ -550,6 +550,45 @@ describe("AskTool without a form surface", () => {
+ 		);
+ 	});
+ 
++	it("titles a prompt with a form table as a GitHub-flavored Markdown table", async () => {
++		const select = vi.fn<Select>(async () => "Switch");
++		await new AskTool(createSession()).execute(
++			"call-table",
++			{
++				html: `<form>
++  <table>
++    <tr><th></th><th>A. Switch to the fork</th><th>B. Keep upstream</th></tr>
++    <tr><td>Staying current</td><td>Automatic nightly sync</td><td>Manual</td></tr>
++    <tr><td>Your patches</td><td>Kept | rebased</td><td>Lost on update</td></tr>
++    <tr><td>Cost</td><td>None</td></tr>
++  </table>
++  <table><tr><td>Job</td><td>Time</td></tr><tr><td>build</td><td>4m</td></tr></table>
++  <p>Which build?</p>
++  <label><input type="radio" name="build" value="a"> Switch</label>
++  <label><input type="radio" name="build" value="b"> Keep</label>
++</form>`,
++			},
++			undefined,
++			undefined,
++			createContext({ select }),
++		);
++
++		expect(select.mock.calls[0]?.[0]).toBe(
++			[
++				[
++					"|  | A. Switch to the fork | B. Keep upstream |",
++					"| --- | --- | --- |",
++					"| Staying current | Automatic nightly sync | Manual |",
++					"| Your patches | Kept \\| rebased | Lost on update |",
++					"| Cost | None |  |",
++				].join("\n"),
++				// Without header cells the first row still heads the table: GFM needs one.
++				"| Job | Time |\n| --- | --- |\n| build | 4m |",
++				"Which build?",
++			].join("\n\n"),
++		);
++	});
++
+ 	it("keeps the text before a field that sits between another group's options with that field", async () => {
+ 		const titles: string[] = [];
+ 		const select: Select = async (title, options) => {

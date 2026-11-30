@@ -25,7 +25,7 @@ try {
     git -C $src checkout -q --detach FETCH_HEAD
     if ((git -C $src rev-parse HEAD).Trim() -cne $pin) { throw 'Wrong OHMP source revision' }
     $patches = @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.patch' -File | Sort-Object Name)
-    if ($patches.Count -ne 6) { throw 'Unexpected provider patch series' }
+    if ($patches.Count -ne 7) { throw 'Unexpected provider patch series' }
     foreach ($p in $patches) { git -C $src apply --whitespace=nowarn $p.FullName }
     $name = 'pi_natives.win32-x64-baseline.node'; $member = @(tar -tf $addonPkg | Where-Object { $_ -cmatch ('^package/(?:native/)?' + [regex]::Escape($name) + '$') })
     if ($member.Count -ne 1) { throw 'Pinned npm package lacks the expected baseline native addon' }
