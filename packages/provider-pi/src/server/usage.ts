@@ -1,3 +1,4 @@
+import type { UsageProviderKind } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -36,13 +37,20 @@ const Entry = Schema.Union([
       Schema.Struct({
         ...Model,
         role: Schema.Literal("assistant"),
-        responseModel: Schema.optional(Schema.NonEmptyString),
+        // OMP writes null when the response named no model.
+        responseModel: Schema.optional(Schema.NullOr(Schema.NonEmptyString)),
         usage: Usage,
       }),
       Schema.Struct({ role: Schema.Literal("toolResult"), usage: Usage }),
     ]),
   }),
-  Schema.Struct({ ...Identity, ...Model, type: Schema.Literal("usage"), usage: Usage }),
+  // OMP records side calls (titles, skill descriptions) as model_usage.
+  Schema.Struct({
+    ...Identity,
+    ...Model,
+    type: Schema.Literals(["usage", "model_usage"]),
+    usage: Usage,
+  }),
   Schema.Struct({
     ...Identity,
     type: Schema.Literals(["compaction", "branch_summary"]),
@@ -51,7 +59,11 @@ const Entry = Schema.Union([
 ]);
 const decodeEntry = Schema.decodeUnknownOption(Entry);
 
-function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly UsageRecord[] {
+function parseRecord(
+  provider: UsageProviderKind,
+  parsed: unknown,
+  state: typeof PiScanState.Type,
+): readonly UsageRecord[] {
   const decoded = decodeEntry(parsed);
   if (Option.isNone(decoded)) return [];
   const entry = decoded.value;
@@ -87,7 +99,7 @@ function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly 
   if (totalTokens(totals) === 0 && reportedCostUsd === null) return [];
   return [
     {
-      provider: "pi",
+      provider,
       timestampMs,
       model,
       ...(rateModel === undefined ? {} : { rateModel }),
@@ -96,41 +108,51 @@ function parseRecord(parsed: unknown, state: typeof PiScanState.Type): readonly 
       reportedCostUsd,
       speed: "standard",
       // Forks preserve IDs/timestamps; short random IDs need timestamp/model to avoid cross-session collisions.
+      // Every Pi-format reader shares the "pi" key, so a journal reached by two readers counts once.
       dedupeKey: JSON.stringify(["pi", entry.id, entry.timestamp, model]),
     },
   ];
 }
 
-export const piUsageFormat: TranscriptUsageFormat<typeof PiScanState.Type> = {
-  selectFields: {
-    type: true,
-    id: true,
-    timestamp: true,
-    provider: true,
-    model: true,
-    usage: true,
-    message: { role: true, provider: true, model: true, responseModel: true, usage: true },
-  },
-  usageMarkers: ['"usage"', '"session"'],
-  parseLine: (line, state) => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      return [];
-    }
-    return parseRecord(parsed, state);
-  },
-  parseProjected: parseRecord,
-  state: { initial: () => ({ sessionId: "" }), schema: PiScanState },
-};
+/** Pi's session journal, also written by Pi forks such as OMP; records are attributed to `provider`. */
+export function makePiJournalUsageFormat(
+  provider: UsageProviderKind,
+): TranscriptUsageFormat<typeof PiScanState.Type> {
+  return {
+    selectFields: {
+      type: true,
+      id: true,
+      timestamp: true,
+      provider: true,
+      model: true,
+      usage: true,
+      message: { role: true, provider: true, model: true, responseModel: true, usage: true },
+    },
+    usageMarkers: ['"usage"', '"session"'],
+    parseLine: (line, state) => {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(line);
+      } catch {
+        return [];
+      }
+      return parseRecord(provider, parsed, state);
+    },
+    parseProjected: (projected, state) => parseRecord(provider, projected, state),
+    state: { initial: () => ({ sessionId: "" }), schema: PiScanState },
+  };
+}
+
+export const piUsageFormat = makePiJournalUsageFormat("pi");
+
+/** Pi-format journal model IDs are `<provider>/<rate model>`. */
+export const piJournalRateModel = (model: string): string => model.slice(model.indexOf("/") + 1);
 
 export const piUsageReader: ProviderUsageReader<PiSettings, Path.Path> = {
   kind: "transcripts",
   provider: "pi",
   format: piUsageFormat,
-  // Pi model IDs are `<provider>/<rate model>`.
-  rateModel: (model) => model.slice(model.indexOf("/") + 1),
+  rateModel: piJournalRateModel,
   directories: Effect.fn("piUsageReader.directories")(function* ({ config, environment }) {
     const path = yield* Path.Path;
     const home = yield* HostProcess.HomeDirectory;
@@ -171,17 +193,21 @@ export function piHome(
   return (platform === "win32" ? environment.USERPROFILE : environment.HOME) || hostHome;
 }
 
-/** Where Pi stores session JSONL files for a provider environment, matching Pi's own lookup. */
+/**
+ * Where Pi stores session JSONL files for a provider environment, matching Pi's own lookup.
+ * Pi forks read the same variables but keep their own default folder under the home directory.
+ */
 export function resolvePiSessionsDir(
   environment: NodeJS.ProcessEnv,
   home: string,
   path: Path.Path,
+  configDirName = ".pi",
 ): string {
   const sessionDir = environment.PI_CODING_AGENT_SESSION_DIR?.trim();
   if (sessionDir) return path.resolve(expandHomePath(sessionDir, home));
   const agentDir = environment.PI_CODING_AGENT_DIR?.trim();
   return path.resolve(
-    agentDir ? expandHomePath(agentDir, home) : path.join(home, ".pi", "agent"),
+    agentDir ? expandHomePath(agentDir, home) : path.join(home, configDirName, "agent"),
     "sessions",
   );
 }

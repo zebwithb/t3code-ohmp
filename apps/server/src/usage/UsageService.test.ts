@@ -1844,6 +1844,268 @@ describe("UsageService", () => {
     }),
   );
 
+  describe("OMP", () => {
+    const ompUsage = {
+      input: 4,
+      output: 157,
+      cacheRead: 30,
+      cacheWrite: 26248,
+      totalTokens: 26439,
+      cost: {
+        input: 0.000016,
+        output: 0.00314,
+        cacheRead: 0,
+        cacheWrite: 0.209984,
+        total: 0.21314,
+      },
+    };
+    const ompInstance = (agentDir: string): ProviderInstanceConfig => ({
+      driver: ProviderDriverKind.make("acpRegistry"),
+      displayName: "OHMP",
+      config: { source: "local", commandPath: "omp", commandArgs: ["acp"] },
+      environment: [{ name: "PI_CODING_AGENT_DIR", value: agentDir, sensitive: false }],
+    });
+    const devinInstance = (agentDir: string): ProviderInstanceConfig => ({
+      driver: ProviderDriverKind.make("acpRegistry"),
+      config: { source: "registry", agentId: "devin" },
+      environment: [{ name: "PI_CODING_AGENT_DIR", value: agentDir, sensitive: false }],
+    });
+    const writeJournal = (path: string, lines: readonly unknown[]) =>
+      Effect.promise(async () => {
+        await NodeFSP.mkdir(NodePath.dirname(path), { recursive: true });
+        await NodeFSP.writeFile(
+          path,
+          lines.map((line) => encodeUnknownJsonString(line)).join("\n") + "\n",
+        );
+      });
+    // A parent session, its subagent's journal, and the subagent folder's non-session files.
+    const seedOmpSessions = (sessions: string) =>
+      Effect.gen(function* () {
+        const parent = NodePath.join(sessions, "-work", "2026-08-01T10-00-00-000Z_parent.jsonl");
+        const childDir = parent.slice(0, -".jsonl".length);
+        yield* writeJournal(parent, [
+          { type: "title", v: 1, title: "", updatedAt: "2026-08-01T10:00:00.000Z" },
+          { type: "session", version: 3, id: "parent", timestamp: "2026-08-01T10:00:00Z" },
+          {
+            type: "message",
+            id: "3b2eebee",
+            parentId: "ef20a58c",
+            timestamp: "2026-08-01T10:01:00Z",
+            message: {
+              role: "assistant",
+              provider: "anthropic",
+              model: "claude-opus-5-5",
+              api: "anthropic-messages",
+              responseModel: null,
+              usage: ompUsage,
+            },
+          },
+          {
+            type: "model_usage",
+            id: "side1",
+            parentId: "3b2eebee",
+            timestamp: "2026-08-01T10:02:00Z",
+            runtime: { version: "19.2.1" },
+            purpose: "skill-description",
+            api: "anthropic-messages",
+            provider: "anthropic",
+            model: "claude-opus-5-5",
+            usage: { input: 100, output: 10, totalTokens: 110, cost: { total: 0.01 } },
+          },
+          // The task result repeats the subagent's spend, which its own journal already holds.
+          {
+            type: "message",
+            id: "task1",
+            timestamp: "2026-08-01T10:03:00Z",
+            message: { role: "toolResult", toolName: "task", details: { usage: ompUsage } },
+          },
+          { type: "thinking_level_change", id: "t1", timestamp: "2026-08-01T10:04:00Z" },
+        ]);
+        yield* writeJournal(NodePath.join(childDir, "Explorer.jsonl"), [
+          {
+            type: "session",
+            version: 3,
+            id: "child",
+            timestamp: "2026-08-01T10:02:30Z",
+            parentSession: parent,
+          },
+          {
+            type: "message",
+            id: "c0ffee01",
+            timestamp: "2026-08-01T10:02:40Z",
+            message: {
+              role: "assistant",
+              provider: "anthropic",
+              model: "claude-opus-5-5",
+              responseModel: null,
+              usage: { input: 50, output: 20, cacheRead: 1000, cost: { total: 0.05 } },
+            },
+          },
+        ]);
+        yield* writeJournal(NodePath.join(childDir, "changes.jsonl"), [
+          { type: "change", id: "ch1", timestamp: "2026-08-01T10:02:50Z", path: "a.ts" },
+          { type: "commit", id: "co1", timestamp: "2026-08-01T10:02:55Z", sha: "abc" },
+        ]);
+        yield* writeJournal(NodePath.join(childDir, "tool-output.jsonl"), [
+          { row: 1, usage: "free text" },
+        ]);
+      });
+
+    it.effect("reads OMP journals, side calls, and subagent sessions once", () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        const agentDir = NodePath.join(home, "omp");
+        yield* seedOmpSessions(NodePath.join(agentDir, "sessions"));
+        const summary = yield* UsageService.make.pipe(
+          Effect.flatMap((service) => service.readSummary(WINDOW)),
+          Effect.provide(
+            layerService({
+              prefix: "usage-omp",
+              home,
+              settings: {
+                ...settings,
+                providerInstances: {
+                  ...settings.providerInstances,
+                  [ProviderInstanceId.make("acpRegistry_ohmp")]: ompInstance(agentDir),
+                  // Another ACP agent with the same folder must not read it a second time.
+                  [ProviderInstanceId.make("acpRegistry_devin")]: devinInstance(agentDir),
+                },
+              },
+            }),
+          ),
+        );
+        const omp = summary.buckets.filter((bucket) => bucket.provider === "omp");
+        assert.deepStrictEqual(
+          [...new Set(omp.map((bucket) => bucket.model))],
+          ["anthropic/claude-opus-5-5"],
+        );
+        assert.deepStrictEqual(
+          omp.reduce(
+            (sum, { totals }) => ({
+              uncachedInputTokens: sum.uncachedInputTokens + totals.uncachedInputTokens,
+              cachedInputTokens: sum.cachedInputTokens + totals.cachedInputTokens,
+              cacheCreationTokens: sum.cacheCreationTokens + totals.cacheCreationTokens,
+              outputTokens: sum.outputTokens + totals.outputTokens,
+            }),
+            {
+              uncachedInputTokens: 0,
+              cachedInputTokens: 0,
+              cacheCreationTokens: 0,
+              outputTokens: 0,
+            },
+          ),
+          {
+            uncachedInputTokens: 154,
+            cachedInputTokens: 1030,
+            cacheCreationTokens: 26248,
+            outputTokens: 187,
+          },
+        );
+        assert.strictEqual(
+          omp.reduce((sum, bucket) => sum + totalTokens(bucket.totals), 0),
+          26439 + 110 + 1070,
+        );
+        assert.approximately(
+          omp.reduce((sum, bucket) => sum + bucket.costUsd, 0),
+          0.21314 + 0.01 + 0.05,
+          1e-9,
+        );
+        assert.isTrue(omp.every((bucket) => bucket.costSource === "providerReported"));
+        const sources = summary.sources.filter((source) => source.fingerprint.provider === "omp");
+        assert.strictEqual(sources.length, 1);
+        assert.deepStrictEqual(
+          sources.map(({ fingerprint, status, malformedRecords, distinctSessions }) => ({
+            dir: fingerprint.resolvedHomePath,
+            status,
+            malformedRecords,
+            distinctSessions,
+          })),
+          [
+            {
+              dir: NodePath.join(agentDir, "sessions"),
+              status: "ok",
+              malformedRecords: 0,
+              distinctSessions: 2,
+            },
+          ],
+        );
+      }),
+    );
+
+    it.effect("asks only the OMP instance of the ACP Registry for usage access", () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        const agentDir = NodePath.join(home, "omp");
+        yield* seedOmpSessions(NodePath.join(agentDir, "sessions"));
+        yield* Effect.gen(function* () {
+          const settingsService = yield* ServerSettings.ServerSettingsService;
+          // layerService grants every initial instance, so both answers are withdrawn here.
+          yield* Effect.flatMap(settingsService.getSettings, (current) =>
+            settingsService.updateSettings({
+              providerInstances: {
+                ...current.providerInstances,
+                [ProviderInstanceId.make("acpRegistry_ohmp")]: {
+                  ...ompInstance(agentDir),
+                  enabled: true,
+                },
+                [ProviderInstanceId.make("acpRegistry_devin")]: {
+                  ...devinInstance(agentDir),
+                  enabled: true,
+                },
+              },
+            }),
+          );
+          const service = yield* UsageService.make;
+          const asked = yield* service.readSummary(WINDOW);
+          assert.isFalse(asked.buckets.some((bucket) => bucket.provider === "omp"));
+          assert.deepStrictEqual(asked.accessRequests, [
+            {
+              instanceId: ProviderInstanceId.make("acpRegistry_ohmp"),
+              driver: ProviderDriverKind.make("acpRegistry"),
+              provider: "omp",
+              paths: [NodePath.join(agentDir, "sessions")],
+            },
+          ]);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(layerService({ prefix: "usage-omp-access", home, settings })),
+        );
+      }),
+    );
+
+    it.effect("leaves a journal folder Pi also resolves to Pi", () =>
+      Effect.gen(function* () {
+        const { home, settings } = yield* setup;
+        const piDir = NodePath.join(home, "pi");
+        yield* seedOmpSessions(NodePath.join(piDir, "sessions"));
+        const summary = yield* UsageService.make.pipe(
+          Effect.flatMap((service) => service.readSummary(WINDOW)),
+          Effect.provide(
+            layerService({
+              prefix: "usage-omp-pi-overlap",
+              home,
+              settings: {
+                ...withDefaultInstances(settings, "pi"),
+                providerInstances: {
+                  ...withDefaultInstances(settings, "pi").providerInstances,
+                  [ProviderInstanceId.make("acpRegistry_ohmp")]: ompInstance(piDir),
+                },
+              },
+            }),
+          ),
+        );
+        assert.isFalse(summary.buckets.some((bucket) => bucket.provider === "omp"));
+        assert.isFalse(summary.sources.some((source) => source.fingerprint.provider === "omp"));
+        assert.strictEqual(
+          summary.buckets
+            .filter((bucket) => bucket.provider === "pi")
+            .reduce((sum, bucket) => sum + totalTokens(bucket.totals), 0),
+          26439 + 110 + 1070,
+        );
+      }),
+    );
+  });
+
   it.effect("reads shared managed default and disabled extra account history once", () =>
     Effect.gen(function* () {
       const { home, settings } = yield* setup;

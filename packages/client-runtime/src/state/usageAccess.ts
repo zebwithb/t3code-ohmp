@@ -6,10 +6,23 @@ import {
   type UsageAccessRequest,
   type UsageSummary,
 } from "@t3tools/contracts";
+import { AcpRegistrySettings, isOmpAcpSettings } from "@t3tools/provider-acp-registry/settings";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 
 import type { EnvironmentConnectionPhase } from "../connection/presentation.ts";
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
+
+const decodeAcpRegistrySettings = Schema.decodeUnknownOption(AcpRegistrySettings);
+
+/** The ACP Registry hosts many agents; usage is read only for an OMP instance, as on the server. */
+export function acpRegistryInstanceReadsUsage(config: unknown): boolean {
+  return Option.match(decodeAcpRegistrySettings(config ?? {}), {
+    onNone: () => false,
+    onSome: isOmpAcpSettings,
+  });
+}
 
 export function resolveUsageAccess(
   input: {

@@ -7,7 +7,26 @@ import {
 } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveUsageAccess, unansweredUsageAccessRequests } from "./usageAccess.ts";
+import {
+  acpRegistryInstanceReadsUsage,
+  resolveUsageAccess,
+  unansweredUsageAccessRequests,
+} from "./usageAccess.ts";
+
+describe("acpRegistryInstanceReadsUsage", () => {
+  it("offers usage access only for a local omp agent", () => {
+    expect(
+      acpRegistryInstanceReadsUsage({
+        source: "local",
+        commandPath: "C:\\Program Files\\T3 Code OHMP\\resources\\ohmp\\omp.exe",
+        commandArgs: ["acp"],
+      }),
+    ).toBe(true);
+    expect(acpRegistryInstanceReadsUsage({ source: "registry", agentId: "devin" })).toBe(false);
+    expect(acpRegistryInstanceReadsUsage({ source: "local", commandPath: "opencode" })).toBe(false);
+    expect(acpRegistryInstanceReadsUsage(undefined)).toBe(false);
+  });
+});
 
 describe("resolveUsageAccess", () => {
   it.each(["available", "offline", "error"] as const)(

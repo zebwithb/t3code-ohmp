@@ -107,18 +107,23 @@ export interface ProviderUsageScanInput<Config> {
   readonly awaitRefresh: boolean;
 }
 
-interface ProviderUsageRateModel {
+interface ProviderUsageReaderCommon<Config> {
+  readonly provider: UsageProviderKind;
   /**
    * The rate-table name for a model ID this provider records with a separate `rateModel`, so
    * usage mapped onto that ID prices like the provider's own records of it.
    */
   readonly rateModel?: (model: string) => string;
+  /**
+   * For drivers that host several agents: the instances this reader belongs to. Instances it
+   * rejects, or whose stored config is invalid, are neither read nor offered for usage access.
+   */
+  readonly readsInstance?: (config: Config) => boolean;
 }
 
 export type ProviderUsageReader<Config, R> =
-  | (ProviderUsageRateModel & {
+  | (ProviderUsageReaderCommon<Config> & {
       readonly kind: "transcripts";
-      readonly provider: UsageProviderKind;
       readonly format: TranscriptUsageFormat<unknown>;
       readonly resolveServiceTiers?: (
         records: readonly UsageRecord[],
@@ -137,9 +142,8 @@ export type ProviderUsageReader<Config, R> =
         R
       >;
     })
-  | (ProviderUsageRateModel & {
+  | (ProviderUsageReaderCommon<Config> & {
       readonly kind: "scan";
-      readonly provider: UsageProviderKind;
       /** Fails only when the whole usage read cannot go on; an unreadable source is a status. */
       readonly scan: (
         input: ProviderUsageScanInput<Config>,

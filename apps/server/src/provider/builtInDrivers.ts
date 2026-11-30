@@ -52,9 +52,13 @@ export type BuiltInUsageReadersEnv =
   | ProviderUsageReaderEnv<typeof AntigravityDriver>
   | ProviderUsageReaderEnv<typeof CursorDriver>
   | ProviderUsageReaderEnv<typeof PiDriver>
+  | ProviderUsageReaderEnv<typeof AcpRegistryDriver>
   | ProviderUsageReaderEnv<typeof MuseDriver>;
 
-/** Order matters: aggregation keeps the first duplicate record. */
+/**
+ * Order matters: aggregation keeps the first duplicate record, and a directory two readers
+ * resolve belongs to the first. Pi precedes the ACP Registry's OMP reader of the same format.
+ */
 export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   AnyProviderDriver<BuiltInDriversEnv, BuiltInUsageReadersEnv>
 > = [
@@ -62,6 +66,7 @@ export const BUILT_IN_USAGE_DRIVERS: ReadonlyArray<
   CodexDriver,
   GrokDriver,
   PiDriver,
+  AcpRegistryDriver,
   OpenCodeDriver,
   MuseDriver,
   AntigravityDriver,

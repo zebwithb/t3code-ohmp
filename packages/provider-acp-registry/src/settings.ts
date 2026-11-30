@@ -68,3 +68,13 @@ export const AcpRegistrySettings = makeProviderSettingsSchema(
   },
 );
 export type AcpRegistrySettings = typeof AcpRegistrySettings.Type;
+
+/** The OMP (OHMP) agent, including the fork's bundled `omp acp`, runs as a local `omp` command. */
+export function isOmpAcpSettings(
+  settings: Pick<AcpRegistrySettings, "source" | "commandPath">,
+): boolean {
+  return (
+    settings.source === "local" &&
+    /^omp(\.exe|\.cmd)?$/i.test(settings.commandPath.split(/[\\/]/).pop() ?? "")
+  );
+}

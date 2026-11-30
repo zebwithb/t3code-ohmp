@@ -380,18 +380,27 @@ export const make = Effect.gen(function* () {
       entries.push([defaultId, { driver: driver.driverKind }]);
     }
     const decodeConfig = Schema.decodeUnknownOption(driver.configSchema);
+    const readsInstance = driver.usage?.readsInstance;
     return yield* Effect.forEach(
-      entries.filter(
-        ([, instance]) =>
-          resolveProviderInstanceEnabled(instance) &&
+      entries.flatMap(([id, instance]) => {
+        if (
+          !resolveProviderInstanceEnabled(instance) ||
           (access === "allowed"
-            ? instance.usageAccess === "allowed"
-            : instance.usageAccess === undefined),
-      ),
-      Effect.fnUntraced(function* ([id, instance]) {
+            ? instance.usageAccess !== "allowed"
+            : instance.usageAccess !== undefined)
+        ) {
+          return [];
+        }
+        const config = Option.getOrUndefined(decodeConfig(instance.config ?? {}));
+        if (readsInstance !== undefined && (config === undefined || !readsInstance(config))) {
+          return [];
+        }
+        return [{ id, instance, config }];
+      }),
+      Effect.fnUntraced(function* ({ id, instance, config }) {
         const instanceConfig: ProviderUsageInstance<Config> = {
           instanceId: ProviderInstanceId.make(id),
-          config: Option.getOrUndefined(decodeConfig(instance.config ?? {})),
+          config,
           environment: yield* mergeProviderInstanceEnvironment(
             instance.environment,
             hostEnvironment,
@@ -475,7 +484,8 @@ export const make = Effect.gen(function* () {
           sourceCache.set(sourceKey, { dir, volumeId });
           cacheDirty = true;
         }
-        const key = `${provider}\0${dir}`;
+        // One kind per directory: aggregation keeps the first reader's copy of a shared journal.
+        const key = `${fileName ?? ""}\0${dir}`;
         if (seen.has(key)) continue;
         seen.add(key);
         const sourceId = yield* physicalSourceId(dir);
