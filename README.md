@@ -16,7 +16,9 @@ The planner checks an existing PR against its live Git ref before pushing a fast
 
 The Windows package omits pre-generated V8 bytecode, matching the upstream Windows release. Its unsigned build still runs the native-load and extracted-server checks. The signer rejects a final payload over 80 loose files, including OHMP and its license notices.
 
-A merge conflict, wrong publisher, changed baseline digest, failed updater or failed child check leaves the last published feed alone. Re-run **Actions → Windows OHMP nightly** after resolving the cause. The release includes the source commit and a link to the exact proof run.
+A merge conflict, wrong publisher, changed baseline digest, failed updater or failed child check leaves the last published feed alone. Re-run **Actions → Windows OHMP nightly** after resolving the cause. The release includes the source commit, the provider patch set digest and a link to the exact proof run.
+
+The channel releases when the product source or the provider patch set (`provider/*.patch` and `provider/build.ps1`, hashed with Git's LF line endings) differs from the newest published release. A provider-only change ships as the next revision of the same upstream build, through the same signed Update proof. A release whose notes record no provider digest counts as a different patch set.
 
 ## First install and everyday updates
 
