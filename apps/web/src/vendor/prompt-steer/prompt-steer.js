@@ -6000,7 +6000,7 @@ var hl = async function* ({ context: e, sentences: t, asked: n, control: r }, i)
 }, _l = 120, vl = 260, yl = .6, bl = 2.5, xl = 3, Sl = 40, Cl = 5, wl = 9, Tl = 5, El = 2.5, Dl = 3;
 function Ol({ layer: e, targets: t, isDragging: n, zoneAt: r, caretAt: i, selection: a, aim: o, pull: s, signal: c }) {
 	let l = (e) => {
-		e ? document.documentElement.dataset.cursor = "custom" : delete document.documentElement.dataset.cursor;
+		e !== (document.documentElement.dataset.cursor === "custom") && (e ? document.documentElement.dataset.cursor = "custom" : delete document.documentElement.dataset.cursor);
 	}, u = e.closest(".prompt-steer") ?? e;
 	e.innerHTML = "\n    <i class=\"hairline vertical\"></i><i class=\"hairline horizontal\"></i>\n    <svg class=\"marks\"><g class=\"field\"></g><path class=\"ibeam\" /><line class=\"tether\" /><line class=\"vector\" /><path class=\"vector-ticks\" /><g class=\"live-marks\"></g></svg>\n    <i class=\"dot\"></i>\n    <span class=\"readout field-label\"></span><span class=\"readout vector-label\"></span>";
 	let d = e.querySelector(".field"), f = e.querySelector(".ibeam"), p = e.querySelector(".tether"), m = e.querySelector(".vector"), h = e.querySelector(".vector-ticks"), g = e.querySelector(".live-marks"), _ = e.querySelector(".field-label"), v = e.querySelector(".vector-label"), y = {
@@ -6010,7 +6010,7 @@ function Ol({ layer: e, targets: t, isDragging: n, zoneAt: r, caretAt: i, select
 	return addEventListener("pointermove", (t) => {
 		if (t.pointerType === "touch") return;
 		l(!0);
-		let n = x || t.target instanceof Node && u.contains(t.target);
+		let n = x || t.target instanceof Element && u.contains(t.target) && !t.target.closest("dialog");
 		y.x = n ? t.clientX : -1e3, y.y = n ? t.clientY : -1e3, e.style.setProperty("--x", `${y.x}px`), e.style.setProperty("--y", `${y.y}px`), E();
 	}, { signal: c }), document.documentElement.addEventListener("pointerleave", () => {
 		y.x = y.y = -1e3, e.style.setProperty("--x", "-1000px"), E();
