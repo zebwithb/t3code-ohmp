@@ -134,6 +134,7 @@ import {
   useRetainedContextPayloads,
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
+import { SteerChips } from "./SteerChips";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -502,6 +503,8 @@ export interface ChatComposerProps {
     submissionIntent?: ComposerSubmissionIntent,
   ) => void;
   onSteerNextQueuedMessage: () => boolean;
+  /** Sends a steer chip's text into the running turn; absent hides the chips. */
+  onSteerChip?: ((text: string) => Promise<void>) | undefined;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -618,6 +621,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onCompactContext,
     onSend,
     onSteerNextQueuedMessage,
+    onSteerChip,
     captureDetachedSend,
     onResume,
     onInterrupt,
@@ -3855,6 +3859,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
+          <SteerChips running={phase === "running"} canSteer={canSteer} onSteer={onSteerChip} />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">

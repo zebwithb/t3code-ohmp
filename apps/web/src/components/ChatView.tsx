@@ -233,6 +233,7 @@ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
 import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
+import { steerChipTurnInput } from "./chat/SteerChips";
 import {
   isInSideChatPane,
   resolveThreadOpenRoute,
@@ -2071,6 +2072,13 @@ export default function ChatView(props: ChatViewProps) {
     }
   };
   const sendAppMessageStable = useStableCallback(sendAppMessage);
+  const sendSteerChip = async (text: string) => {
+    if (!isServerThread || activeThreadId === null) return;
+    const input = { threadId: activeThreadId, messageId: newMessageId(), runtimeMode, text };
+    const result = await startThreadTurn({ environmentId, input: steerChipTurnInput(input) });
+    if (result._tag === "Failure") throw squashAtomCommandFailure(result);
+  };
+  const sendSteerChipStable = useStableCallback(sendSteerChip);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -4028,6 +4036,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onCompactContext={onComposerCompactContextStable}
                                 onSend={onComposerSendStable}
                                 onSteerNextQueuedMessage={steerNextQueuedMessageStable}
+                                onSteerChip={sendSteerChipStable}
                                 captureDetachedSend={captureDetachedSend}
                                 onResume={onComposerResumeStable}
                                 onInterrupt={onInterruptStable}

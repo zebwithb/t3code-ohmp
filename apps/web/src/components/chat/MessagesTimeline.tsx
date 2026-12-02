@@ -1088,6 +1088,7 @@ const ConversationTimeline = memo(function ConversationTimeline({
     onFileOpen,
     onUseArtifactTemplate,
     onSendAppMessage,
+    turnDiffSummaries,
     onAppFullscreenChange,
     onFileDownload,
     openPullRequest,
