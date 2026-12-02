@@ -135,6 +135,7 @@ import {
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
 import { SteerChips } from "./SteerChips";
+import { PromptSteerButton } from "./PromptSteerOverlay";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -4225,6 +4226,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
                 ) : null}
+                {dictationTakesFooter ? null : (
+                  <div className="me-2">
+                    <PromptSteerButton
+                      readDraft={() => promptRef.current}
+                      onPrompt={(text) =>
+                        applyPromptReplacementStable(0, promptRef.current.length, text)
+                      }
+                    />
+                  </div>
+                )}
                 <div
                   data-chat-composer-actions="right"
                   data-chat-composer-transition-actions="true"
