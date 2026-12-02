@@ -1,6 +1,6 @@
 import { useGT } from "gt-react";
 import { JoystickIcon, XIcon } from "lucide-react";
-import { type SyntheticEvent, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type SyntheticEvent, useEffect, useRef, useState } from "react";
 
 import type { PromptSteer } from "~/vendor/prompt-steer/prompt-steer.js";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -10,6 +10,16 @@ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
 import { toastManager } from "../ui/toast";
 
 const stopReactPropagation = (event: SyntheticEvent) => event.stopPropagation();
+
+/** The tool takes the app's colors and font, so it follows the light and dark themes. */
+const HOST_THEME = {
+  "--ps-host-bg": "var(--background)",
+  "--ps-host-fg": "var(--foreground)",
+  "--ps-host-muted": "var(--muted-foreground)",
+  "--ps-host-accent": "var(--primary)",
+  "--ps-host-font": "var(--font-mono)",
+  "--ps-host-font-size": "var(--text-xs)",
+} as CSSProperties;
 
 /**
  * The tool's keys, edits and drops stay in the panel, so they cannot reach the panel's own
@@ -157,6 +167,7 @@ function PromptSteerSurface({
           sound: false,
           actionLabel: labelRef.current,
           copy: false,
+          theme: "host",
           onPrompt,
         });
         root.querySelector<HTMLInputElement>(".ps-draft-input")?.focus();
@@ -209,21 +220,31 @@ function PromptSteerSurface({
       ref={panelRef}
       aria-label={gt("Prompt Steer")}
       data-prompt-steer-panel="true"
-      className="flex h-full min-h-0 flex-col bg-black text-white"
+      className="flex h-full min-h-0 flex-col bg-background text-foreground"
       {...ISOLATED_EVENTS}
     >
-      <header className="flex shrink-0 items-center gap-2 border-white/10 border-b px-2 py-1 text-xs">
+      <header className="flex h-9 shrink-0 items-center gap-2 border-border/60 border-b ps-3 pe-1.5 text-muted-foreground text-xs">
         <JoystickIcon className="size-3.5 shrink-0" />
         <span className="min-w-0 flex-1 truncate" data-prompt-steer-title="true">
           {title}
         </span>
-        <Button type="button" variant="outline" size="xs" onClick={onCloseStable}>
+        <SharedTooltipTrigger
+          render={
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={gt("Close")}
+              onClick={onCloseStable}
+            />
+          }
+          label={gt("Close")}
+        >
           <XIcon />
-          {gt("Close")}
-        </Button>
+        </SharedTooltipTrigger>
       </header>
       <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">
-        <div ref={rootRef} />
+        <div ref={rootRef} style={HOST_THEME} />
       </div>
       {loadFailed ? (
         <p role="alert" className="p-4 text-center text-sm">

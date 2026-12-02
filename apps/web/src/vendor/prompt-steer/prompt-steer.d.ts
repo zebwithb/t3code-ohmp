@@ -13,6 +13,12 @@ export type PromptSteerOptions = {
   actionLabel?: string
   /** Also write the compiled prompt to the clipboard when the button is pressed. Default true. */
   copy?: boolean
+  /**
+   * "own" (default) draws the tool's own black and white look. "host" takes the colors and font from the page it sits in and quiets it: thinner lines,
+   * no crosshair until a drag, dial labels on hover, orange only while dragging. The page sets any of these CSS variables on the root or above it:
+   * `--ps-host-bg`, `--ps-host-fg`, `--ps-host-muted`, `--ps-host-accent`, `--ps-host-drag`, `--ps-host-font`, `--ps-host-font-size`.
+   */
+  theme?: "own" | "host"
 }
 
 export type PromptSteer = {

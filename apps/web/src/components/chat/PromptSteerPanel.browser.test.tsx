@@ -133,7 +133,7 @@ it("opens beside the thread: Use prompt replaces the draft, Esc keeps it, a tall
   await expect.element(panel).not.toBeInTheDocument();
 });
 
-it("steers the running turn from the Steer… chip: sends once, keeps the draft, and falls back to the draft when the turn ends", async () => {
+it("steers the running turn from Steer… in the Steer menu: sends once, keeps the draft, and falls back to the draft when the turn ends", async () => {
   await page.viewport(1400, 800);
   const thread = threadWithHistory("thread-steer-turn", 1);
   using _environment = installFakeEnvironment([thread], { acceptCommands: true });
@@ -151,8 +151,9 @@ it("steers the running turn from the Steer… chip: sends once, keeps the draft,
   // With a draft in the composer, the send button offers to steer the running turn.
   await expect.element(page.getByRole("button", { name: "Steer message" })).toBeVisible();
 
-  // The chip opens the panel with an empty draft and the action that steers the turn.
-  await page.getByRole("button", { name: "Steer…" }).click();
+  // Steer… in the Steer menu opens the panel with an empty draft and the action that steers the turn.
+  await page.getByRole("button", { name: "Steer", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Steer…" }).click();
   await expect.element(steerTurn).toBeVisible();
   await expect.element(panel.getByText("Steer the running turn")).toBeVisible();
   const draftInput = document.querySelector(".ps-draft-input") as HTMLInputElement;
@@ -173,7 +174,8 @@ it("steers the running turn from the Steer… chip: sends once, keeps the draft,
 
   // The turn ends while the panel is open: the action falls back to Use prompt, the prompt stays,
   // and it goes into the draft after what was there, not into a turn.
-  await page.getByRole("button", { name: "Steer…" }).click();
+  await page.getByRole("button", { name: "Steer", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Steer…" }).click();
   await expect.element(steerTurn).toBeVisible();
   const secondInput = document.querySelector(".ps-draft-input") as HTMLInputElement;
   await userEvent.type(secondInput, "use simpler words");

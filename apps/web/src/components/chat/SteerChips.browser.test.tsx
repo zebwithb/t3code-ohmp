@@ -2,6 +2,7 @@ import "~/index.css";
 
 import { MessageId, ThreadId } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import { page } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import { STEER_CHIP_MESSAGES, SteerChips, steerChipTurnInput } from "./SteerChips";
@@ -17,7 +18,7 @@ it.each([
   expect(screen.container.textContent).toBe("");
 });
 
-it("sends the chip's text and leaves the draft as it is", async () => {
+it("sends the chosen steer from the Steer menu and leaves the draft as it is", async () => {
   const onSteer = vi.fn((_text: string) => Promise.resolve());
   await using screen = await render(
     <>
@@ -26,7 +27,8 @@ it("sends the chip's text and leaves the draft as it is", async () => {
     </>,
   );
 
-  await screen.getByRole("button", { name: "Stop at the plan" }).click();
+  await screen.getByRole("button", { name: "Steer", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Stop at the plan" }).click();
 
   expect(onSteer).toHaveBeenCalledExactlyOnceWith(STEER_CHIP_MESSAGES.plan);
   expect((screen.getByLabelText("Draft").element() as HTMLTextAreaElement).value).toBe(
@@ -40,13 +42,17 @@ it("opens the steer panel from Steer…, without sending, only when one is offer
   await using screen = await render(
     <SteerChips running canSteer onSteer={onSteer} onOpenSteerPanel={onOpenSteerPanel} />,
   );
+  const steerButton = screen.getByRole("button", { name: "Steer", exact: true });
 
-  await screen.getByRole("button", { name: "Steer…" }).click();
+  await steerButton.click();
+  await page.getByRole("menuitem", { name: "Steer…" }).click();
 
   expect(onOpenSteerPanel).toHaveBeenCalledOnce();
   expect(onSteer).not.toHaveBeenCalled();
   await screen.rerender(<SteerChips running canSteer onSteer={onSteer} />);
-  await expect.element(screen.getByRole("button", { name: "Steer…" })).not.toBeInTheDocument();
+  await steerButton.click();
+  await expect.element(page.getByRole("menuitem", { name: "Shorter" })).toBeVisible();
+  await expect.element(page.getByRole("menuitem", { name: "Steer…" })).not.toBeInTheDocument();
 });
 
 it("steers the running turn instead of queueing", () => {

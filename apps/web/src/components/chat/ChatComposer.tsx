@@ -3918,23 +3918,6 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
-          <SteerChips
-            running={phase === "running"}
-            canSteer={canSteer}
-            onSteer={onSteerChip}
-            onOpenSteerPanel={
-              onOpenPromptSteer
-                ? () =>
-                    onOpenPromptSteer({
-                      initialDraft: "",
-                      steerTurn: true,
-                      // The draft is not touched; only a steer the turn can no longer take is added to it.
-                      writeDraft: (text) =>
-                        insertComposerTextAtEndStable(text, { ensureLeadingBoundary: true }),
-                    })
-                : undefined
-            }
-          />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">
@@ -4313,6 +4296,27 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                       }
                     />
                   </div>
+                )}
+                {dictationTakesFooter ? null : (
+                  <SteerChips
+                    running={phase === "running"}
+                    canSteer={canSteer}
+                    onSteer={onSteerChip}
+                    onOpenSteerPanel={
+                      onOpenPromptSteer
+                        ? () =>
+                            onOpenPromptSteer({
+                              initialDraft: "",
+                              steerTurn: true,
+                              // The draft is not touched; only a steer the turn can no longer take is added to it.
+                              writeDraft: (text) =>
+                                insertComposerTextAtEndStable(text, {
+                                  ensureLeadingBoundary: true,
+                                }),
+                            })
+                        : undefined
+                    }
+                  />
                 )}
                 <div
                   data-chat-composer-actions="right"
