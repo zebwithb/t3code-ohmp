@@ -42,16 +42,19 @@ export function steerChipTurnInput(input: {
 
 /**
  * One-click steer messages for the running turn. Each chip sends its own text, so the draft in
- * the composer stays as it is.
+ * the composer stays as it is. "Steer…" opens Prompt Steer to write a steer of one's own.
  */
 export function SteerChips({
   running,
   canSteer,
   onSteer,
+  onOpenSteerPanel,
 }: {
   running: boolean;
   canSteer: boolean;
   onSteer: ((text: string) => Promise<void>) | undefined;
+  /** Opens Prompt Steer with an empty draft, its action sending into the running turn. */
+  onOpenSteerPanel?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const [sendingId, setSendingId] = useState<SteerChipId | null>(null);
@@ -100,6 +103,17 @@ export function SteerChips({
                 {labels[id]}
               </Button>
             ))}
+            {onOpenSteerPanel ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={sendingId !== null}
+                onClick={onOpenSteerPanel}
+              >
+                {gt("Steer…")}
+              </Button>
+            ) : null}
           </ComposerBanner.Actions>
         </ComposerBanner.Row>
       </ComposerBanner.Root>

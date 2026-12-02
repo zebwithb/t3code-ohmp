@@ -10,7 +10,9 @@ it.each([
   { running: false, canSteer: true },
   { running: true, canSteer: false },
 ])("shows no chips when running is $running and canSteer is $canSteer", async (state) => {
-  await using screen = await render(<SteerChips {...state} onSteer={vi.fn()} />);
+  await using screen = await render(
+    <SteerChips {...state} onSteer={vi.fn()} onOpenSteerPanel={vi.fn()} />,
+  );
 
   expect(screen.container.textContent).toBe("");
 });
@@ -30,6 +32,21 @@ it("sends the chip's text and leaves the draft as it is", async () => {
   expect((screen.getByLabelText("Draft").element() as HTMLTextAreaElement).value).toBe(
     "my half-written draft",
   );
+});
+
+it("opens the steer panel from Steer…, without sending, only when one is offered", async () => {
+  const onSteer = vi.fn((_text: string) => Promise.resolve());
+  const onOpenSteerPanel = vi.fn();
+  await using screen = await render(
+    <SteerChips running canSteer onSteer={onSteer} onOpenSteerPanel={onOpenSteerPanel} />,
+  );
+
+  await screen.getByRole("button", { name: "Steer…" }).click();
+
+  expect(onOpenSteerPanel).toHaveBeenCalledOnce();
+  expect(onSteer).not.toHaveBeenCalled();
+  await screen.rerender(<SteerChips running canSteer onSteer={onSteer} />);
+  await expect.element(screen.getByRole("button", { name: "Steer…" })).not.toBeInTheDocument();
 });
 
 it("steers the running turn instead of queueing", () => {

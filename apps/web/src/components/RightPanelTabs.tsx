@@ -55,6 +55,7 @@ import {
   FileDiff,
   Files,
   Globe2,
+  JoystickIcon,
   MessagesSquare,
   Plus,
   TerminalSquare,
@@ -630,6 +631,8 @@ function surfaceTitle(
       return `#${surface.number}`;
     case "pull-requests":
       return resolve(msg("Linked items"));
+    case "prompt-steer":
+      return resolve(msg("Prompt Steer"));
     case "issue":
       // A git host numbers its issues; a tracker with keys of its own, such as Linear, names them.
       return /^\d+$/.test(surface.key) ? `#${surface.key}` : surface.key;
@@ -731,6 +734,8 @@ function SurfaceIcon({
       );
     case "pull-requests":
       return <PullRequestGlyph.link className="size-3 shrink-0" />;
+    case "prompt-steer":
+      return <JoystickIcon className="size-3 shrink-0" />;
     case "issue":
       return <IssueSurfaceIcon surface={surface} environmentId={environmentId} />;
     case "thread":

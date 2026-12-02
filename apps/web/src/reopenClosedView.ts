@@ -163,6 +163,9 @@ export async function reopenClosedView(
     case "linked-thread":
       panels.openLinkedThread(ref, surface);
       break;
+    case "prompt-steer":
+      // Its session ended with the tab; Prompt Steer opens again from the composer.
+      return false;
     default:
       panels.open(ref, surface.kind);
   }

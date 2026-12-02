@@ -15,10 +15,16 @@ export type PromptSteerOptions = {
   copy?: boolean
 }
 
-export type PromptSteer = { destroy(): void }
+export type PromptSteer = {
+  destroy(): void
+  /** Renames the action button in place, keeping the draft, the text and the dials; e.g. when what the action does changes. */
+  setActionLabel(label: string): void
+}
 
 /**
- * Replaces `root`'s children with the tool. `root` needs no positioned or transformed ancestor and no inner scroll container.
+ * Replaces `root`'s children with the tool. `root` fills the height its container gives it. It shows two columns when wide, and stacks the prompt
+ * to send below the text when narrow, as in a side panel. The window or any ancestor may scroll it. No ancestor may be transformed or contained,
+ * as the pointer layer is fixed to the window.
  * Import `prompt-steer.css` alongside. Client only: the module reads localStorage and document when imported.
  */
 export declare function mountPromptSteer(root: HTMLElement, options?: PromptSteerOptions): PromptSteer

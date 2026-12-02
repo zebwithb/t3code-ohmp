@@ -135,7 +135,7 @@ import {
 } from "./composerContextUndo";
 import { ComposerBanner } from "./ComposerBanner";
 import { SteerChips } from "./SteerChips";
-import { PromptSteerButton } from "./PromptSteerOverlay";
+import { PromptSteerButton, type PromptSteerRequest } from "./PromptSteerPanel";
 import { ComposerSurface } from "./ComposerSurface";
 import { CollapsedComposerPromptPreview } from "./CollapsedComposerPromptPreview";
 import { ComposerBannerStack, type ComposerBannerStackItem } from "./ComposerBannerStack";
@@ -506,6 +506,8 @@ export interface ChatComposerProps {
   onSteerNextQueuedMessage: () => boolean;
   /** Sends a steer chip's text into the running turn; absent hides the chips. */
   onSteerChip?: ((text: string) => Promise<void>) | undefined;
+  /** Opens Prompt Steer in the right panel; absent hides its button and the "Steer…" chip. */
+  onOpenPromptSteer?: ((request: PromptSteerRequest) => void) | undefined;
   captureDetachedSend?: () => (
     e?: { preventDefault: () => void },
     dispatchMode?: ComposerDispatchMode,
@@ -623,6 +625,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
     onSend,
     onSteerNextQueuedMessage,
     onSteerChip,
+    onOpenPromptSteer,
     captureDetachedSend,
     onResume,
     onInterrupt,
@@ -3860,7 +3863,23 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
       <ComposerBanner.Dock>
         <ComposerBanner.Column>
           <ComposerBannerStack items={shelfItems} />
-          <SteerChips running={phase === "running"} canSteer={canSteer} onSteer={onSteerChip} />
+          <SteerChips
+            running={phase === "running"}
+            canSteer={canSteer}
+            onSteer={onSteerChip}
+            onOpenSteerPanel={
+              onOpenPromptSteer
+                ? () =>
+                    onOpenPromptSteer({
+                      initialDraft: "",
+                      steerTurn: true,
+                      // The draft is not touched; only a steer the turn can no longer take is added to it.
+                      writeDraft: (text) =>
+                        insertComposerTextAtEndStable(text, { ensureLeadingBoundary: true }),
+                    })
+                : undefined
+            }
+          />
           {showComposerTopDrawer ? (
             <ComposerBanner.Attachment>
               <ComposerBanner.Root data-chat-composer-top-drawer="true" variant="info">
@@ -4226,12 +4245,16 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
                 {composerAttachButton && !dictationTakesFooter ? (
                   <div className="me-2">{composerAttachButton}</div>
                 ) : null}
-                {dictationTakesFooter ? null : (
+                {dictationTakesFooter || !onOpenPromptSteer ? null : (
                   <div className="me-2">
                     <PromptSteerButton
-                      readDraft={() => promptRef.current}
-                      onPrompt={(text) =>
-                        applyPromptReplacementStable(0, promptRef.current.length, text)
+                      onOpen={() =>
+                        onOpenPromptSteer({
+                          initialDraft: promptRef.current,
+                          steerTurn: false,
+                          writeDraft: (text) =>
+                            applyPromptReplacementStable(0, promptRef.current.length, text),
+                        })
                       }
                     />
                   </div>

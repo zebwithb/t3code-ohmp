@@ -234,6 +234,7 @@ import { toastManager } from "./ui/toast";
 import { projectScriptIdFromCommand } from "~/projectScripts";
 import { newMessageId } from "~/lib/utils";
 import { steerChipTurnInput } from "./chat/SteerChips";
+import type { PromptSteerRequest, PromptSteerSession } from "./chat/PromptSteerPanel";
 import {
   isInSideChatPane,
   resolveThreadOpenRoute,
@@ -2079,6 +2080,14 @@ export default function ChatView(props: ChatViewProps) {
     if (result._tag === "Failure") throw squashAtomCommandFailure(result);
   };
   const sendSteerChipStable = useStableCallback(sendSteerChip);
+  // Prompt Steer in the right panel: where its prompt goes. A new key mounts the tool again.
+  const [promptSteerSession, setPromptSteerSession] = useState<PromptSteerSession | null>(null);
+  const openPromptSteer = (request: PromptSteerRequest) => {
+    if (!activeThreadRef) return;
+    setPromptSteerSession((current) => ({ ...request, key: (current?.key ?? 0) + 1 }));
+    useRightPanelStore.getState().openPromptSteer(activeThreadRef);
+  };
+  const openPromptSteerStable = useStableCallback(openPromptSteer);
   const queuedRunsControlRef = useRef<QueuedRunsControlHandle>(null);
   const steerNextQueuedMessage = (repeat = false) =>
     routeKind !== "draft" && queuedRunsControlRef.current?.steerNext(repeat) === true;
@@ -3509,6 +3518,11 @@ export default function ChatView(props: ChatViewProps) {
       onSendAnnotation={sendPreviewAnnotationStable}
       onCloseSurface={closeRightPanelSurface}
       sideChatParentPanel={sideChatParentPanel}
+      promptSteer={{
+        session: promptSteerSession,
+        canSteerTurn: phase === "running" && canSteer,
+        onSteerTurn: sendSteerChipStable,
+      }}
       terminal={{
         launchContext: activeTerminalLaunchContext ?? null,
         keybindings,
@@ -4037,6 +4051,7 @@ export default function ChatView(props: ChatViewProps) {
                                 onSend={onComposerSendStable}
                                 onSteerNextQueuedMessage={steerNextQueuedMessageStable}
                                 onSteerChip={sendSteerChipStable}
+                                onOpenPromptSteer={embedded ? undefined : openPromptSteerStable}
                                 captureDetachedSend={captureDetachedSend}
                                 onResume={onComposerResumeStable}
                                 onInterrupt={onInterruptStable}
