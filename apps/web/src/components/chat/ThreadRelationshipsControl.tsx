@@ -138,7 +138,7 @@ function ThreadLineageRowList(props: {
       <ul
         ref={listRef}
         tabIndex={-1}
-        aria-label={gt("Related threads")}
+        aria-label={gt`Related threads`}
         className="m-0 max-h-[13.5rem] list-none overflow-y-auto p-0 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 has-data-workflow-expanded:max-h-[min(28rem,55dvh)]"
       >
         {props.children}
@@ -371,7 +371,7 @@ function RemoteSubagentRow(props: {
   };
   const showElapsed = !failed && deriveSubagentElapsedMs(timing, 0) !== null;
   const title = relationshipThreadTitle({
-    title: child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt("Subagent"),
+    title: child?.title ?? titles.data?.[childRef.threadId] ?? props.agent.title ?? gt`Subagent`,
     isSubagent: true,
   });
   const opener = useLinkedThreadOpener(props.parentRef, remoteChild, title);
@@ -426,8 +426,8 @@ function RemoteSubagentRow(props: {
             title={title}
             hint={
               opener?.mode === "linked"
-                ? gt("Read the thread on {label}", { label: remoteChild.label })
-                : gt("Open on {label}", { label: remoteChild.label })
+                ? gt`Read the thread on ${{ label: remoteChild.label }}`
+                : gt`Open on ${{ label: remoteChild.label }}`
             }
           />
         </TooltipPopup>
@@ -471,12 +471,12 @@ function DelegatedFromRow(props: {
     // The read can outlast the user's stay on this thread; a late answer must not pull them back.
     if (router.latestLocation !== location) return;
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt("Could not open the parent thread") });
+      toastManager.add({ type: "error", title: gt`Could not open the parent thread` });
       return;
     }
     // Deleted and unknown threads are absent from the titles.
     if (result.value[delegatedFrom.threadId] === undefined) {
-      toastManager.add({ type: "info", title: gt("The parent thread was deleted") });
+      toastManager.add({ type: "info", title: gt`The parent thread was deleted` });
       return;
     }
     void navigate({
@@ -526,13 +526,9 @@ function DelegatedFromRow(props: {
             hint={
               environment === null
                 ? label
-                  ? gt("Delegated from {label}. Connect to it to open the parent thread.", {
-                      label,
-                    })
-                  : gt(
-                      "Delegated from a linked environment. Connect to it to open the parent thread.",
-                    )
-                : gt("Open parent agent on {label}", { label: environment.label })
+                  ? gt`Delegated from ${{ label }}. Connect to it to open the parent thread.`
+                  : gt`Delegated from a linked environment. Connect to it to open the parent thread.`
+                : gt`Open parent agent on ${{ label: environment.label }}`
             }
           />
         </TooltipPopup>
@@ -753,7 +749,7 @@ export function ThreadRelationshipsPanel(props: {
     { id: "active", label: null, rows: [...active, ...remoteActive], expanded: true },
     {
       id: "previous",
-      label: gt("Previous agents"),
+      label: gt`Previous agents`,
       rows: [...previous, ...remotePrevious],
       expanded: previousExpanded,
     },
@@ -832,7 +828,7 @@ export function ThreadRelationshipsPanel(props: {
     if (result._tag === "Failure") {
       mergeErrorToastId.current = toastManager.add({
         type: "error",
-        title: gt("Could not merge back"),
+        title: gt`Could not merge back`,
       });
       return;
     }
@@ -854,7 +850,7 @@ export function ThreadRelationshipsPanel(props: {
     if (result._tag === "Failure") {
       detachErrorToastId.current = toastManager.add({
         type: "error",
-        title: gt("Could not disconnect agent session"),
+        title: gt`Could not disconnect agent session`,
       });
     }
   };
@@ -871,7 +867,7 @@ export function ThreadRelationshipsPanel(props: {
     });
     setStoppingId(null);
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt("Could not stop subagent") });
+      toastManager.add({ type: "error", title: gt`Could not stop subagent` });
     }
   };
 
@@ -884,7 +880,7 @@ export function ThreadRelationshipsPanel(props: {
     });
     setStoppingId(null);
     if (result._tag === "Failure") {
-      toastManager.add({ type: "error", title: gt("Could not stop workflow") });
+      toastManager.add({ type: "error", title: gt`Could not stop workflow` });
     }
   };
 
@@ -1091,8 +1087,8 @@ export function ThreadRelationshipsPanel(props: {
                   part="secondary"
                   aria-label={
                     parentTitle
-                      ? gt("Merge back to {parentTitle}", { parentTitle })
-                      : gt("Merge back to source conversation")
+                      ? gt`Merge back to ${{ parentTitle }}`
+                      : gt`Merge back to source conversation`
                   }
                   aria-disabled={!canMerge || busyAction !== null || undefined}
                   onClick={() => void merge()}
@@ -1106,10 +1102,10 @@ export function ThreadRelationshipsPanel(props: {
               }
               label={
                 latestMergeBackRun === null
-                  ? gt("Complete a run in this fork before merging it back")
+                  ? gt`Complete a run in this fork before merging it back`
                   : parentTitle
-                    ? gt("Merge this conversation back into {parentTitle}", { parentTitle })
-                    : gt("Merge this conversation back into its source")
+                    ? gt`Merge this conversation back into ${{ parentTitle }}`
+                    : gt`Merge this conversation back into its source`
               }
               side="left"
             />
@@ -1129,7 +1125,7 @@ export function ThreadRelationshipsPanel(props: {
                   variant="ghost"
                   part="icon"
                   tone="destructive"
-                  aria-label={gt("Stop subagent {threadTitle}", { threadTitle })}
+                  aria-label={gt`Stop subagent ${{ threadTitle }}`}
                   disabled={stoppingId !== null}
                   onClick={() => void stopSubagent(threadId, agent)}
                 />
@@ -1160,8 +1156,8 @@ export function ThreadRelationshipsPanel(props: {
           headingId="thread-details-lineage-heading"
           title={
             runningCount > 0
-              ? gt("Lineage · {runningCount} running", { runningCount })
-              : gt("Lineage", { $context: "thread details section: parent and child agents" })
+              ? gt`Lineage · ${{ runningCount }} running`
+              : gt({ context: "thread details section: parent and child agents" })`Lineage`
           }
           // A lone "Previous agents" row names itself; the heading returns for status or actions.
           showHeading={
@@ -1182,7 +1178,7 @@ export function ThreadRelationshipsPanel(props: {
                       size="icon-xs"
                       variant="ghost"
                       part="icon"
-                      aria-label={gt("More thread actions")}
+                      aria-label={gt`More thread actions`}
                       disabled={busyAction !== null}
                     />
                   }
@@ -1244,9 +1240,7 @@ export function ThreadRelationshipsPanel(props: {
         <ThreadDetailsSection
           headingId="thread-details-side-chats-heading"
           title={
-            runningSideChats > 0
-              ? gt("Side chats · {runningSideChats} running", { runningSideChats })
-              : gt("Side chats")
+            runningSideChats > 0 ? gt`Side chats · ${{ runningSideChats }} running` : gt`Side chats`
           }
           data-thread-side-chats-panel
         >
