@@ -84,8 +84,9 @@ export function PromptSteerButton({
 }
 
 /**
- * Full-window layer on `document.body`. The tool positions its knobs from window coordinates, so
- * the layer sits at the viewport origin and never scrolls; React never renders inside its root.
+ * Full-window layer on `document.body` that scrolls vertically, so a tall prompt stays reachable.
+ * The tool positions its knobs in its own root, so they stay on the text as the layer scrolls; the
+ * Close button is fixed and stays in view. React never renders inside the tool's root.
  */
 function PromptSteerOverlay({
   initialDraft,
@@ -160,7 +161,7 @@ function PromptSteerOverlay({
       aria-modal="true"
       aria-label={gt("Steer prompt")}
       data-prompt-steer-overlay="true"
-      className="fixed inset-0 z-90 overflow-clip bg-black text-white"
+      className="fixed inset-0 z-90 overflow-x-hidden overflow-y-auto overscroll-contain bg-black text-white"
       {...ISOLATED_EVENTS}
     >
       <div ref={rootRef} />
